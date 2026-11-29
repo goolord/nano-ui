@@ -242,8 +242,9 @@ reportWindowState ctx st =
       writeIORef (nwState nw) new
       read' <- readIORef (nwStateRead nw)
       -- The view may paint the state (a colour on focus) where no diff sees
-      -- it, so the frame repaints whole.
-      when read' (markDirty ctx)
+      -- it, so the frame repaints whole. A position-only move updates the
+      -- stored coordinates without forcing a repaint.
+      when (read' && new {winPosition = winPosition old} /= old) (markDirty ctx)
 
 -- | For the session loop when the window is asked to close. Returns 'True'
 -- when the session should end ('wsExitOnCloseRequest' set, or no host).

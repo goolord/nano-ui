@@ -311,7 +311,9 @@ runCommandsTest ctx failed = do
   assertEq failed False =<< changed reported
   replicateM_ 3 (runFrame c inp ui)
   assert failed . (/= DamageFull) =<< takeDamage c
-  assertEq failed True =<< changed reported {winFocused = True}
+  assertEq failed False =<< changed reported {winPosition = Just (99, 88)}
+  assertEq failed (Just (99, 88)) . winPosition =<< evalUi c inp askWindow
+  assertEq failed True =<< changed reported {winPosition = Just (99, 88), winFocused = True}
   _ <- runFrame c inp ui
   -- The box that shows focus repaints, not the window.
   assert failed . (\d -> d /= DamageFull && not (damageIsEmpty d)) =<< takeDamage c

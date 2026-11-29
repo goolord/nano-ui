@@ -129,13 +129,14 @@ setWindowShadow env on = do
 setWindowChrome :: SdlEnv -> WindowChrome -> IO ()
 setWindowChrome env chrome = do
   zoom <- windowZoom env
-  writeIORef
-    (chromeRegions st)
-    chrome
-      { chromeDrag = map (scaleRect zoom) (chromeDrag chrome)
-      , chromeResizeBorder = chromeResizeBorder chrome * zoom
-      , chromeResizeTop = chromeResizeTop chrome * zoom
-      }
+  let scaled =
+        chrome
+          { chromeDrag = map (scaleRect zoom) (chromeDrag chrome)
+          , chromeResizeBorder = chromeResizeBorder chrome * zoom
+          , chromeResizeTop = chromeResizeTop chrome * zoom
+          }
+  old <- readIORef (chromeRegions st)
+  unless (old == scaled) $ writeIORef (chromeRegions st) scaled
   whenM (isNothing <$> readIORef (chromeCallback st)) $ do
     callback <- mkHitTest (hitTest st)
     writeIORef (chromeCallback st) (Just callback)

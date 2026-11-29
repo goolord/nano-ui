@@ -67,7 +67,8 @@ renderDrawDataPass batch ren scale drawData images glyphs damage =
   unless (damageIsEmpty damage) $ do
     let !batchPtr = rbBatch batch
         !vertCount = fromIntegral (drawVertexCount drawData)
-    batchBegin batchPtr (realToFrac scale)
+        !indexCount = fromIntegral (drawIndexCount drawData)
+    batchBegin batchPtr (realToFrac scale) indexCount
     mDamage <- case damage of
       DamageFull -> do
         let clear = drawClear drawData
@@ -142,8 +143,7 @@ renderDrawDataPass batch ren scale drawData images glyphs damage =
                           compositeEffectPass batchPtr sc uBytes pd
                       }
               execEffectSpans drv spans 0 (-1) (0, 0) 0 0 mDamage 0 (U.length cmds)
-          flushRenderBatch batch
-          batchSetClip batchPtr 0 0 0 0 0
+          batchEnd batchPtr
       )
       `onException` discardRenderBatch batch
 
@@ -215,9 +215,13 @@ foreign import ccall unsafe "nano_ui_batch_flush"
 foreign import ccall unsafe "nano_ui_batch_discard"
   batchDiscard :: Ptr () -> IO ()
 
--- | Start a pass at a scale, in device pixels per layout unit.
+-- | Start a pass at a scale (in device pixels per layout unit) and total index count.
 foreign import ccall unsafe "nano_ui_batch_begin"
-  batchBegin :: Ptr () -> CFloat -> IO ()
+  batchBegin :: Ptr () -> CFloat -> CInt -> IO ()
+
+-- | End a pass, flushing pending geometry and restoring renderer state.
+foreign import ccall unsafe "nano_ui_batch_end"
+  batchEnd :: Ptr () -> IO ()
 
 foreign import ccall unsafe "nano_ui_batch_set_clip"
   batchSetClip :: Ptr () -> CInt -> CInt -> CInt -> CInt -> CInt -> IO ()

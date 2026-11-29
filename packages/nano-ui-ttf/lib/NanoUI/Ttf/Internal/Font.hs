@@ -587,7 +587,7 @@ buildGlyphFontMetrics hooks ga sf scale = do
   let !kernXM = fromIntegral rawKernXM / inv
 
   preparedRun <- newRunCache
-  shapedRef <- newIORef emptyGenCache
+  shapedRun <- newRunCache
   quadRun <- newRunCache
   quadEpochRef <- newIORef =<< readIORef (gaEpoch ga)
 
@@ -606,7 +606,7 @@ buildGlyphFontMetrics hooks ga sf scale = do
             Just <$> (placeShapedGlyphs ga inv =<< shapeOf txt)
 
     shapeOf !txt =
-      cachedGen runCacheCap textWeight shapedRef txt $ do
+      cachedRun ga shapedRun txt $ do
         fhEnsureCoverage hooks sf txt
         shapeLine sf inv txt
 
@@ -883,10 +883,27 @@ withSdlFontCache cache ctx = do
       (\sz weight style var -> (\(e, native) -> (cfeFm e, native)) <$> resolveCachedFont cache sz weight style var)
       (\sz weight style var txt -> resolveCachedFont cache sz weight style var >>= (`cfeMeasure` txt) . fst)
 
+isBoldWeight :: FontWeight -> Bool
+isBoldWeight = \case
+  WeightSemiBold -> True
+  WeightBold -> True
+  WeightExtraBold -> True
+  WeightBlack -> True
+  _ -> False
+
+elemFirstN :: Int -> Int -> [Int] -> Bool
+elemFirstN !n !k = go n
+  where
+    go !remN (x : xs)
+      | remN <= 0 = False
+      | x == k = True
+      | otherwise = go (remN - 1) xs
+    go _ [] = False
+
 resolveCachedFont :: SdlFontCache -> Float -> FontWeight -> FontStyle -> FontVariant -> IO (CachedFontEntry, Bool)
 resolveCachedFont cache sz weight style var = do
   bold <-
-    if style == FontStyleNormal && weight `elem` [WeightSemiBold, WeightBold, WeightExtraBold, WeightBlack]
+    if style == FontStyleNormal && isBoldWeight weight
       then do
         src <- variantSource cache var
         fhBoldSource (sfcHooks cache) src (sfFont . cfeFont <$> baseEntry cache var)
@@ -908,7 +925,7 @@ getOrLoadCachedFont cache sz var bold
       (entries, order) <- readIORef (sfcDynamicCache cache)
       case IM.lookup key entries of
         Just entry -> do
-          unless (key `elem` take 24 order) $ do
+          unless (elemFirstN 24 key order) $ do
             let order' = key : delete key order
             length order' `seq` writeIORef (sfcDynamicCache cache) (entries, order')
           pure entry

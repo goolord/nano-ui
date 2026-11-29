@@ -80,7 +80,7 @@ readFrame :: SdlEnv -> Ptr SDL_Texture -> IO (Ptr SDL_Surface)
 readFrame env tex = do
   r <- readIORef (sdlRetain env)
   let ren = sdlRenderer env
-  if tex == nullPtr
+  if tex == nullPtr || retainW r <= 0 || retainH r <= 0
     then renderReadPixels ren (PtrConst.unsafeFromPtr nullPtr)
     else do
       void $ setRetainTarget env tex

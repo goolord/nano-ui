@@ -38,6 +38,8 @@ import Data.Maybe (isJust)
 import Data.Primitive.PrimArray (PrimArray, imapPrimArray, indexPrimArray, mapPrimArray, newPrimArray, sizeofPrimArray, unsafeFreezePrimArray, writePrimArray)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Foreign qualified as TF
+import Data.Text.Unsafe qualified as TU
 import NanoUI.Internal.Style (AlignX (..), FontStyle (..), FontVariant (..), FontWeight (..))
 import NanoUI.Internal.TextCluster (clusterBounds)
 import NanoUI.Internal.Types (clamp, onGrid)
@@ -446,12 +448,15 @@ lineWidth fm line
         Just st -> stAdvance st
         Nothing -> case monospaceAdvance fm of
           Just adv -> fromIntegral (T.length line) * adv
-          Nothing -> case T.uncons line of
-            Just (c0, rest) ->
-              fst (T.foldl' step (fmAdvance fm c0, c0) rest)
-            Nothing -> 0
-  where
-    step (!w, !prev) c = (w + kernedAdvance fm (Just prev) c, c)
+          Nothing ->
+            let !byteLen = TF.lengthWord8 line
+                !(TU.Iter c0 step0) = TU.iter line 0
+                go !acc !prev !off
+                  | off >= byteLen = acc
+                  | otherwise =
+                      let !(TU.Iter c step) = TU.iter line off
+                       in go (acc + fmAdvance fm c + fmKerning fm prev c) c (off + step)
+             in go (fmAdvance fm c0) c0 step0
 
 -- | The advance of every character of a font taken as monospace, if constant.
 {-# INLINE monospaceAdvance #-}

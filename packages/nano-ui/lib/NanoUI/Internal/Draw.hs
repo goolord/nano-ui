@@ -80,7 +80,7 @@ module NanoUI.Internal.Draw
   , checkboxOps
   ) where
 
-import Control.Monad (forM_, unless, when)
+import Control.Monad (unless, when)
 import Data.Char (isSpace)
 import Data.IORef (modifyIORef', readIORef)
 import Data.Maybe (fromMaybe)
@@ -88,7 +88,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Foreign as TF
 import qualified Data.Text.Unsafe as TU
 import Data.Primitive.SmallArray (SmallArray, indexSmallArray, sizeofSmallArray)
-import Data.Primitive.PrimArray (indexPrimArray, readPrimArray, sizeofPrimArray)
+import Data.Primitive.PrimArray (PrimArray, indexPrimArray, readPrimArray, sizeofPrimArray)
 import Data.Word (Word32, Word8)
 import Foreign.Ptr (Ptr)
 import NanoUI.Internal.Draw.Arena
@@ -178,6 +178,63 @@ glyphClipBounds da fm slant = do
   let !lean = abs slant * (fmLineHeight fm + abs (fmAscent fm))
   pure (cx - lean, cx + cw + lean, glyphSlackLines * fmLineHeight fm)
 
+-- | Binary search for the first glyph in @[lo0, hi0)@ whose x reaches @thr@.
+firstGlyphReaching :: PrimArray Float -> Float -> Float -> Int -> Int -> Int
+firstGlyphReaching quads !px !thr !lo0 !hi0 = go lo0 hi0
+  where
+    go !lo !hi
+      | lo >= hi = lo
+      | otherwise =
+          let !mid = (lo + hi) `div` 2
+           in if px + indexPrimArray quads (mid * 8) < thr
+                then go (mid + 1) hi
+                else go lo mid
+
+-- | Emit shaped glyph quads on atlas @page@ from @q0@ up to @end@, recursing
+-- only when a glyph lies on another atlas page. Keeping the inner loop strictly
+-- tail-recursive lets GHC compile it as a zero-allocation join point.
+drawShapedPages ::
+  DrawArena ->
+  PrimArray Float ->
+  Float -> Float -> Float -> Float -> Float -> Float -> Float -> Float -> Float -> Float ->
+  Int -> Int -> Int ->
+  IO ()
+drawShapedPages da quads !slant !px !py !left !right !baselineY !r !g !b !a !end !q0 !page = do
+  setTexture da (glyphPageTextureId page)
+  let !shown = end - q0
+      !pageU = fromIntegral page
+  (vp, ip, base, baseIdx) <- reserveRaw da (shown * 4) (shown * 6)
+  let go !q !m
+        | q >= end = do
+            commitRaw da base baseIdx (m * 4) (m * 6)
+            pure end
+        | otherwise = do
+            let !o = q * 8
+                !gx = px + indexPrimArray quads o
+                !gw = indexPrimArray quads (o + 2)
+                !u0 = indexPrimArray quads (o + 4)
+            if gx + gw < left || gx > right
+              then go (q + 1) m
+              else if u0 < pageU || u0 >= pageU + 1
+                then
+                  -- A glyph whose u is on no page is skipped.
+                  if u0 < 0 || u0 >= fromIntegral glyphAtlasPages
+                    then go (q + 1) m
+                    else do
+                      commitRaw da base baseIdx (m * 4) (m * 6)
+                      pure q
+                else do
+                  let !gy = py + indexPrimArray quads (o + 1)
+                      !gh = indexPrimArray quads (o + 3)
+                      !v0 = indexPrimArray quads (o + 5)
+                      !u1 = indexPrimArray quads (o + 6)
+                      !v1 = indexPrimArray quads (o + 7)
+                  pokeGlyphQuad vp ip base baseIdx slant baselineY r g b a m gx gy gw gh (u0 - pageU) v0 (u1 - pageU) v1
+                  go (q + 1) (m + 1)
+  !nextQ <- go q0 0
+  when (nextQ < end) $
+    drawShapedPages da quads slant px py left right baselineY r g b a end nextQ (truncate (indexPrimArray quads (nextQ * 8 + 4)))
+
 -- | A shaped line's glyph quads from pen @(px, py)@, sheared by @slant@
 -- around the baseline like 'pushGlyphQuads'. Glyphs wholly left or right of
 -- the current clip emit nothing. Glyph x offsets rise in visual order, to
@@ -187,63 +244,23 @@ glyphClipBounds da fm slant = do
 -- plus two searches. Glyphs on another atlas page than the one before them
 -- start a new draw command on that page's texture.
 pushShapedQuads :: DrawArena -> FontMetrics -> Float -> Float -> Float -> ShapedGlyphs -> Color -> IO ()
-pushShapedQuads da fm slant px py (ShapedGlyphs quads) col = do
+pushShapedQuads da fm !slant !px !py (ShapedGlyphs quads) !col = do
   let !count = sizeofPrimArray quads `div` 8
   when (count > 0) $ do
     (!left, !right, !slack) <- glyphClipBounds da fm slant
-    let at k = indexPrimArray quads k
-        -- The first glyph in [lo, hi) whose x reaches @thr@.
-        firstReaching !thr !lo !hi
-          | lo >= hi = lo
-          | otherwise =
-              let !mid = (lo + hi) `div` 2
-               in if px + at (mid * 8) < thr
-                    then firstReaching thr (mid + 1) hi
-                    else firstReaching thr lo mid
-        -- Every glyph before @start@ ends left of the clip, and every glyph
+    let -- Every glyph before @start@ ends left of the clip, and every glyph
         -- from @end@ on starts right of it.
-        !start = firstReaching (left - slack) 0 count
-        !end = firstReaching (right + slack) start count
-        !(r, g, b, a) = unpackColorF col
-        !baselineY = py + fmAscent fm
-        -- The glyphs from @q0@ on that are on atlas page @page@, until one
-        -- that is not.
-        drawPage !q0 !page = do
-          setTexture da (glyphPageTextureId page)
-          let !shown = end - q0
-              !pageU = fromIntegral page
-          withVertsReserve da (shown * 4) (shown * 6) $ \vp ip base baseIdx commit -> do
-            let go !q !m
-                  | q >= end = commit (m * 4) (m * 6)
-                  | otherwise = do
-                      let !o = q * 8
-                          !gx = px + at o
-                          !gw = at (o + 2)
-                          !u0 = at (o + 4)
-                      if gx + gw < left || gx > right
-                        then go (q + 1) m
-                        else if u0 < pageU || u0 >= pageU + 1
-                        then
-                          -- A glyph whose u is on no page is skipped.
-                          if u0 < 0 || u0 >= fromIntegral glyphAtlasPages
-                            then go (q + 1) m
-                            else commit (m * 4) (m * 6) >> drawPage q (truncate u0)
-                        else do
-                          let !gy = py + at (o + 1)
-                              !gh = at (o + 3)
-                              !v0 = at (o + 5)
-                              !u1 = at (o + 6)
-                              !v1 = at (o + 7)
-                          pokeGlyphQuad vp ip base baseIdx slant baselineY r g b a m gx gy gw gh (u0 - pageU) v0 (u1 - pageU) v1
-                          go (q + 1) (m + 1)
-            go q0 0
+        !start = firstGlyphReaching quads px (left - slack) 0 count
+        !end = firstGlyphReaching quads px (right + slack) start count
     when (start < end) $ do
-      let !uFirst = at (start * 8 + 4)
+      let !(r, g, b, a) = unpackColorF col
+          !baselineY = py + fmAscent fm
+          !uFirst = indexPrimArray quads (start * 8 + 4)
           !startPage =
             if uFirst >= 0 && uFirst < fromIntegral glyphAtlasPages
               then truncate uFirst
               else 0
-      drawPage start startPage
+      drawShapedPages da quads slant px py left right baselineY r g b a end start startPage
 
 -- | Glyph quad @q@ of a text reservation whose vertices start at @base@ and
 -- indices at @baseIdx@. A non-zero @slant@ shears the quad around
@@ -339,6 +356,25 @@ pushGlyphQuads da fm slant px py txt col = do
       !k <- walk 0 px True ' ' 0
       commit (k * 4) (k * 6)
 
+-- | Emit pre-shaped glyph quads with synthetic weight and slant (no decoration).
+{-# INLINE pushShapedStyledQuads #-}
+pushShapedStyledQuads :: DrawArena -> FontMetrics -> FontWeight -> FontStyle -> Float -> Float -> ShapedGlyphs -> Color -> IO ()
+pushShapedStyledQuads da fm weight fstyle x y glyphs col = do
+  let !px = onGrid (fmSnapScale fm) x
+      !py = onGrid (fmSnapScale fm) y
+      !lh = fmLineHeight fm
+      !bOff = max 1.0 (0.05 * lh)
+      !slant = if fstyle == FontStyleNormal then 0 else 0.18
+      emitAt !dx = pushShapedQuads da fm slant (px + dx) py glyphs col
+  case weight of
+    WeightNormal -> emitAt 0
+    WeightLight -> emitAt 0
+    WeightMedium -> emitAt 0 >> emitAt (0.5 * bOff)
+    WeightSemiBold -> emitAt 0 >> emitAt (0.75 * bOff)
+    WeightBold -> emitAt 0 >> emitAt bOff
+    WeightExtraBold -> emitAt 0 >> emitAt bOff >> emitAt (1.5 * bOff)
+    WeightBlack -> emitAt 0 >> emitAt bOff >> emitAt (1.5 * bOff) >> emitAt (2 * bOff)
+
 -- | Synthetic weight, slant and decoration over the plain text path. Upright
 -- normal weight keeps the run path; every other pass walks glyphs.
 pushPreparedTextStyledQuads :: DrawArena -> FontMetrics -> FontWeight -> FontStyle -> TextDecoration -> Float -> Float -> T.Text -> Color -> IO ()
@@ -351,19 +387,18 @@ pushPreparedTextStyledQuads da fm weight fstyle deco x y txt col
           !lh = fmLineHeight fm
           !bOff = max 1.0 (0.05 * lh)
           !slant = if fstyle == FontStyleNormal then 0 else 0.18
-          -- Pen offsets, in bold steps, of the passes that synthesize a weight.
-          passes = case weight of
-            WeightNormal -> [0]
-            WeightLight -> [0]
-            WeightMedium -> [0, 0.5]
-            WeightSemiBold -> [0, 0.75]
-            WeightBold -> [0, 1]
-            WeightExtraBold -> [0, 1, 1.5]
-            WeightBlack -> [0, 1, 1.5, 2]
       shaped <- drawShaped fm txt
-      forM_ passes $ \k -> case shaped of
-        Just glyphs -> pushShapedQuads da fm slant (px + k * bOff) py glyphs col
-        Nothing -> pushGlyphQuads da fm slant (px + k * bOff) py txt col
+      let emitAt !dx = case shaped of
+            Just glyphs -> pushShapedQuads da fm slant (px + dx) py glyphs col
+            Nothing -> pushGlyphQuads da fm slant (px + dx) py txt col
+      case weight of
+        WeightNormal -> emitAt 0
+        WeightLight -> emitAt 0
+        WeightMedium -> emitAt 0 >> emitAt (0.5 * bOff)
+        WeightSemiBold -> emitAt 0 >> emitAt (0.75 * bOff)
+        WeightBold -> emitAt 0 >> emitAt bOff
+        WeightExtraBold -> emitAt 0 >> emitAt bOff >> emitAt (1.5 * bOff)
+        WeightBlack -> emitAt 0 >> emitAt bOff >> emitAt (1.5 * bOff) >> emitAt (2 * bOff)
       when (deco /= DecorationNone) $ do
         let !textW = lineWidth fm txt
             !(thick, underOff, strikeOff) = textDecorationMetrics lh (fmAscent fm)
@@ -390,75 +425,121 @@ emitDrawOps ::
   -> (Int -> IO (Maybe (Int, (Float, Float, Float, Float))))
   -> SmallArray DrawOp
   -> IO ()
-emitDrawOps da fm size resolve imageUv ops = go 0 []
-  where
-    !n = sizeofSmallArray ops
-    -- Clips saved by open 'PushClip's, innermost first.
-    go !i saved
-      | i >= n = unless (null saved) (setClip da (last saved))
-      | otherwise = case indexSmallArray ops i of
-          PushClip r -> do
-            prev <- currentClip da
-            setClip da (fromMaybe (Rect 0 0 0 0) (rectIntersect prev r))
-            go (i + 1) (prev : saved)
-          PopClip -> case saved of
-            prev : rest -> setClip da prev >> go (i + 1) rest
-            [] -> go (i + 1) []
-          op -> emitOne op >> go (i + 1) saved
-    emitOne op@DrawImage {} = pushImageOp da imageUv op
-    emitOne (DrawText x y ax ay t c) =
-      unlessOffClip fm (textBoxTop fm y ay) $ do
-        prepared <- prepareFontMetrics fm t
-        external <- readIORef (daExternalText da)
-        -- Each branch builds the box: shared, it would be allocated for the
-        -- quads too.
+emitDrawOps da fm size resolve imageUv ops = do
+  !external <- readIORef (daExternalText da)
+  let !n = sizeofSmallArray ops
+      -- Vertical clip test reading clip Y/H directly without boxing a Rect or
+      -- allocating an action closure.
+      {-# INLINE inVerticalClip #-}
+      inVerticalClip lineFm !top = do
+        !cy <- readPrimArray (daCurrentClip da) 1
+        !ch <- readPrimArray (daCurrentClip da) 3
+        let !lh = fmLineHeight lineFm
+            !slack = glyphSlackLines * lh
+        pure $! not (top + lh + slack < cy || top - slack > cy + ch)
+
+      {-# INLINE emitStyled #-}
+      emitStyled styledFm native font !x !y t c = do
+        let !deco = textFontDecoration font
+            !weight = if native then WeightNormal else textFontWeight font
+            !fstyle = if native then FontStyleNormal else textFontStyle font
+        if not external && deco == DecorationNone
+          then
+            drawShaped styledFm t >>= \case
+              Just glyphs -> pushShapedStyledQuads da styledFm weight fstyle x y glyphs c
+              Nothing -> do
+                prepared <- prepareFontMetrics styledFm t
+                pushPreparedTextStyledQuads da prepared weight fstyle DecorationNone x y t c
+          else do
+            prepared <- prepareFontMetrics styledFm t
+            if external
+              then pushTextSpan da (Rect x y (lineWidth prepared t) (fmLineHeight prepared)) t c
+              else pushPreparedTextStyledQuads da prepared weight fstyle deco x y t c
+
+      -- 2-slot MRU cache of resolved TextFonts (covers normal/bold alternation
+      -- in syntax-highlighted text with zero per-op resolver allocation).
+      -- Clips saved by open 'PushClip's are kept innermost first.
+      go !i saved !has1 !f1 !fm1 !nat1 !has2 !f2 !fm2 !nat2
+        | i >= n = unless (null saved) (setClip da (last saved))
+        | otherwise = case indexSmallArray ops i of
+            DrawTextStyled x y font t c ->
+              if T.null t
+                then go (i + 1) saved has1 f1 fm1 nat1 has2 f2 fm2 nat2
+                else if has1 && font == f1
+                  then do
+                    vis <- inVerticalClip fm1 y
+                    when vis $ emitStyled fm1 nat1 font x y t c
+                    go (i + 1) saved has1 f1 fm1 nat1 has2 f2 fm2 nat2
+                  else if has2 && font == f2
+                    then do
+                      vis <- inVerticalClip fm2 y
+                      when vis $ emitStyled fm2 nat2 font x y t c
+                      go (i + 1) saved has1 f1 fm1 nat1 has2 f2 fm2 nat2
+                    else do
+                      (!styledFm, !native) <- resolve font
+                      vis <- inVerticalClip styledFm y
+                      when vis $ emitStyled styledFm native font x y t c
+                      go (i + 1) saved True font styledFm native has1 f1 fm1 nat1
+            PushClip r -> do
+              prev <- currentClip da
+              setClip da (fromMaybe (Rect 0 0 0 0) (rectIntersect prev r))
+              go (i + 1) (prev : saved) has1 f1 fm1 nat1 has2 f2 fm2 nat2
+            PopClip -> case saved of
+              prev : rest -> setClip da prev >> go (i + 1) rest has1 f1 fm1 nat1 has2 f2 fm2 nat2
+              [] -> go (i + 1) [] has1 f1 fm1 nat1 has2 f2 fm2 nat2
+            DrawText x y ax ay t c -> do
+              unless (T.null t) $ do
+                vis <- inVerticalClip fm (textBoxTop fm y ay)
+                when vis $ do
+                  prepared <- prepareFontMetrics fm t
+                  if external
+                    then pushTextSpan da (drawTextBox prepared x y ax ay t) t c
+                    else
+                      let Rect px py _ _ = drawTextBox prepared x y ax ay t
+                       in pushPreparedTextQuads da prepared px py t c
+              go (i + 1) saved has1 f1 fm1 nat1 has2 f2 fm2 nat2
+            DrawTextAligned x y ax ay k font t c -> do
+              if T.null t
+                then go (i + 1) saved has1 f1 fm1 nat1 has2 f2 fm2 nat2
+                else do
+                  let font'
+                        | k == 1 = font
+                        | otherwise =
+                            let resolved = resolveFontSize size (textFontSize font)
+                                baseSz = if resolved > 0 then resolved else size
+                             in font {textFontSize = k * baseSz}
+                  if has1 && font' == f1
+                    then do
+                      vis <- inVerticalClip fm1 (textBoxTop fm1 y ay)
+                      when vis $ do
+                        prepared <- prepareFontMetrics fm1 t
+                        let Rect px py _ _ = drawTextBox prepared x y ax ay t
+                        pushPreparedAligned prepared nat1 font' px py t c
+                      go (i + 1) saved has1 f1 fm1 nat1 has2 f2 fm2 nat2
+                    else do
+                      (!styledFm, !native) <- resolve font'
+                      vis <- inVerticalClip styledFm (textBoxTop styledFm y ay)
+                      when vis $ do
+                        prepared <- prepareFontMetrics styledFm t
+                        let Rect px py _ _ = drawTextBox prepared x y ax ay t
+                        pushPreparedAligned prepared native font' px py t c
+                      go (i + 1) saved True font' styledFm native has1 f1 fm1 nat1
+            op@DrawImage {} -> do
+              pushImageOp da imageUv op
+              go (i + 1) saved has1 f1 fm1 nat1 has2 f2 fm2 nat2
+            op -> do
+              pushShapeOp da op
+              go (i + 1) saved has1 f1 fm1 nat1 has2 f2 fm2 nat2
+
+      {-# INLINE pushPreparedAligned #-}
+      pushPreparedAligned prepared native font x y t c =
         if external
-          then pushTextSpan da (drawTextBox prepared x y ax ay t) t c
+          then pushTextSpan da (Rect x y (lineWidth prepared t) (fmLineHeight prepared)) t c
           else
-            let Rect px py _ _ = drawTextBox prepared x y ax ay t
-             in pushPreparedTextQuads da prepared px py t c
-    -- Styled text with its line box's top-left corner at (x, y).
-    emitOne (DrawTextStyled x y font t c) = do
-      (styledFm, native) <- resolve font
-      unlessOffClip styledFm y $ do
-        prepared <- prepareFontMetrics styledFm t
-        pushStyled prepared native font x y t c
-    emitOne (DrawTextAligned x y ax ay k font t c) = do
-      let font'
-            | k == 1 = font
-            | otherwise =
-                let resolved = resolveFontSize size (textFontSize font)
-                    baseSz = if resolved > 0 then resolved else size
-                 in font {textFontSize = k * baseSz}
-      (styledFm, native) <- resolve font'
-      unlessOffClip styledFm (textBoxTop styledFm y ay) $ do
-        prepared <- prepareFontMetrics styledFm t
-        let Rect px py _ _ = drawTextBox prepared x y ax ay t
-        pushStyled prepared native font' px py t c
-    emitOne op = pushShapeOp da op
-    -- Text in @font@, with metrics prepared for it and its line box's
-    -- top-left at (x, y), synthesizing the font's weight and slant unless
-    -- the host renders them natively. Inlined, or each call of
-    -- 'emitDrawOps' would allocate it as a closure over @da@.
-    {-# INLINE pushStyled #-}
-    pushStyled prepared native font x y t c = do
-      external <- readIORef (daExternalText da)
-      if external
-        then pushTextSpan da (Rect x y (lineWidth prepared t) (fmLineHeight prepared)) t c
-        else
-          let weight = if native then WeightNormal else textFontWeight font
-              fstyle = if native then FontStyleNormal else textFontStyle font
-           in pushPreparedTextStyledQuads da prepared weight fstyle (textFontDecoration font) x y t c
-    -- Text whose line box, from @top@, lies wholly above or below the clip
-    -- by more than the glyph slack draws nothing ('pushShapedQuads' culls
-    -- only across), so it is skipped before it is shaped: a long paragraph
-    -- or code block costs the lines in view, and under external text
-    -- records only those lines' spans.
-    unlessOffClip lineFm top act = do
-      Rect _ cy _ ch <- currentClip da
-      let !lh = fmLineHeight lineFm
-          !slack = glyphSlackLines * lh
-      unless (top + lh + slack < cy || top - slack > cy + ch) act
+            let weight = if native then WeightNormal else textFontWeight font
+                fstyle = if native then FontStyleNormal else textFontStyle font
+             in pushPreparedTextStyledQuads da prepared weight fstyle (textFontDecoration font) x y t c
+  go 0 [] False defaultTextFont fm False False defaultTextFont fm False
 
 -- | Record drawing text as a host span with its line box: under external
 -- text a drawing's text has no quads and no node span, so the host draws it

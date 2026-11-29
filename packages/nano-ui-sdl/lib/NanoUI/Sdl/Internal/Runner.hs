@@ -103,20 +103,31 @@ drawFrameWith ctx env inp forceFull settleDirty evaluateUi = do
   -- The render target and whether to repaint everything are chosen before
   -- the UI pass, so paint can cull to damage for retained partial updates.
   --
-  -- Continuous sessions repaint every pixel, so retaining and copying a
-  -- second framebuffer only adds a target switch and a full-window blit.
-  -- A null target selects the window backbuffer directly. Direct drawing is
-  -- equivalent to the retained blit only at the same pixel dimensions;
-  -- content scale and window pixel density can differ. A transparent window
-  -- always draws retained: the copy to the window premultiplies its alpha.
-  -- A retained texture left from an earlier frame goes, so nothing reads
-  -- that older frame from it as the last one.
-  let direct = sdlContinuous env && not transparent && outputOk && fromIntegral ow == pw && fromIntegral oh == ph
+  -- Continuous sessions and live-resize frames repaint every pixel, so
+  -- retaining and copying a second framebuffer only adds an FBO reattach/check,
+  -- a full-window blit, and mid-drag FBO reallocations when growing past a
+  -- bucket boundary. A null target selects the window backbuffer directly.
+  -- Direct drawing is equivalent to the retained blit only at the same pixel
+  -- dimensions; content scale and window pixel density can differ. Transparent
+  -- windows always draw retained (the copy premultiplies alpha), and SDL 3.4's
+  -- GPU renderer keeps its retained texture during live resize so
+  -- 'presentGpuRetain' can blit 1:1 to the swapchain. Live resize leaves any
+  -- existing retained texture allocated (only marking its used size stale) so
+  -- neither allocation nor destruction stalls mid-drag, and post-drag frames
+  -- reuse it when the settled size still fits.
+  let direct = (sdlContinuous env || (settleDirty && not (sdlHasGpu env))) && not transparent && outputOk && fromIntegral ow == pw && fromIntegral oh == ph
   (tex, retainNew) <-
     if direct
-      then (nullPtr, False) <$ dropRetainRef (sdlRetain env)
+      then do
+        if sdlContinuous env
+          then dropRetainRef (sdlRetain env)
+          else do
+            r <- readIORef (sdlRetain env)
+            when (retainW r /= 0 || retainH r /= 0) $
+              writeIORef (sdlRetain env) r {retainW = 0, retainH = 0}
+        pure (nullPtr, False)
       else ensureRetain env pw ph scale
-  let presentFull = forceFull || retainNew || sdlContinuous env || inputWindowRedraw inp
+  let presentFull = forceFull || retainNew || direct || inputWindowRedraw inp
   -- Chrome regions a view handed over lapse with the first frame whose view
   -- does not hand them over again: a title bar no longer drawn must not
   -- leave its drag region and edges answering the desktop's hit test.

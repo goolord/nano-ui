@@ -494,6 +494,7 @@ startSdl = do
     (unlessM (initSafe (SDL_InitFlags (fromIntegral sDL_INIT_VIDEO))) (sdlFail "SDL_Init(SDL_INIT_VIDEO) failed"))
     (const quitSafe)
   liftIO $ unlessM initRefreshEvent (sdlFail "SDL_RegisterEvents failed for refresh wake")
+  liftIO disableUnusedWindowEvents
 
 -- | Open a window, its renderer and what draws into it. A further window
 -- shares its session's first window's cursors and its font and UI scale

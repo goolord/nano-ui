@@ -14,6 +14,7 @@ import Control.Monad (forM_, unless, void, when)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Maybe (fromMaybe, isNothing)
 import Foreign.Marshal.Utils (fromBool)
+import Foreign.Ptr (nullPtr)
 import GHC.Clock (getMonotonicTime)
 import NanoUI (Size, WindowSettings (..), whenM)
 import NanoUI.Backend (Context, Input (..), clearEphemeral, emptyInput, followSystemThemeIO, newPixelContext, requestWindowClose, setExplainLayout, withTheme)
@@ -23,7 +24,7 @@ import NanoUI.Sdl.Internal.Children
 import NanoUI.Sdl.Internal.Input
 import NanoUI.Sdl.Internal.Display (ResizeWatches (..), newResizeWatches, pushRefreshEvent, rethrowResizeFailure, scaleMoved, watchResizes)
 import NanoUI.Sdl.Internal.Window
-  (SdlEnv (..), SdlOptions (..), presentPaces, registerAppImages, restartPresentProbe, sdlLivePacingMs, sdlPacingMs, syncDisplay, withSdl)
+  (Retain (..), SdlEnv (..), SdlOptions (..), presentPaces, registerAppImages, restartPresentProbe, sdlLivePacingMs, sdlPacingMs, syncDisplay, withSdl)
 import SDL3.Sys.Bindgen.Blendmode (sDL_BLENDMODE_BLEND)
 import SDL3.Sys.Render (setRenderDrawBlendModeSafe, setRenderVSyncSafe)
 
@@ -274,7 +275,9 @@ sessionDriver s =
         presented <- readIORef (sResizePresented s)
         writeIORef (sResizePresented s) Nothing
         wakeDue <- readIORef (sWake s)
-        let keepExpose = sdlHasGpu env
+        retain <- readIORef (sdlRetain env)
+        let retainStale = not (sdlContinuous env) && (retainTexture retain == nullPtr || retainW retain <= 0 || retainH retain <= 0)
+            keepExpose = sdlHasGpu env || retainStale
             !(prevInp', inpSynced') = case presented of
               Just size
                 | size == inputWindowSize inpSynced ->

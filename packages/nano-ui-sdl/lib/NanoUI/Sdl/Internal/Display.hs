@@ -47,6 +47,7 @@ module NanoUI.Sdl.Internal.Display
   , sendWaylandSizeLimits
   , refreshEventType
   , initRefreshEvent
+  , disableUnusedWindowEvents
   , pushRefreshEvent
   , tryPushRefreshEvent
   , querySystemAppearance
@@ -235,6 +236,11 @@ foreign import ccall safe "nano_ui_install_resize_watch"
 
 foreign import ccall safe "nano_ui_remove_resize_watch"
   removeResizeWatchC :: Ptr () -> IO ()
+
+-- | Suppress SDL window events that nano-ui does not consume so hover hit
+-- testing and window drags do not queue redundant events.
+foreign import ccall unsafe "nano_ui_disable_unused_window_events"
+  disableUnusedWindowEvents :: IO ()
 
 -- | Grow a window just opened at a logical size by the UI zoom, as far as
 -- the usable area of its display allows, and centre it again.

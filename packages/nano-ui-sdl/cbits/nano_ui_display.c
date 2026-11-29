@@ -115,6 +115,15 @@ void nano_ui_remove_resize_watch(void *handle)
     SDL_free(handle);
 }
 
+/* Suppress window events nano-ui never consumes so title-bar hover hit tests
+ * and pure window moves do not flood SDL's event queue or wake the event loop.
+ * SDL still updates internal window coordinates and monitor tracking. */
+void nano_ui_disable_unused_window_events(void)
+{
+    SDL_SetEventEnabled(SDL_EVENT_WINDOW_HIT_TEST, false);
+    SDL_SetEventEnabled(SDL_EVENT_WINDOW_MOVED, false);
+}
+
 /* Size limits for a Wayland window, sent to the compositor by nano-ui rather
  * than by SDL.
  *
