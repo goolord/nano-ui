@@ -9,16 +9,17 @@ import System.Console.GetOpt (ArgDescr (..), ArgOrder (Permute), OptDescr (..), 
 import System.Environment (getArgs)
 import Text.Read (readMaybe)
 
-import Demo (demoUi, newDemo)
+import Demo (demoUi)
+import DemoPlatform (newSdlDemo)
 import SdlRecord qualified
 
 main :: IO ()
 main = do
   args <- getArgs
   case dropWhile (/= "--record") args of
-    _ : dir : _ -> SdlRecord.record dir . demoUi =<< newDemo
+    _ : dir : _ -> SdlRecord.record dir . demoUi =<< newSdlDemo
     _ -> case getOpt Permute options args of
-      (updates, [], []) | Just fs <- sequence updates -> runSdlApp (foldl' (flip id) demoOptions fs) . demoUi =<< newDemo
+      (updates, [], []) | Just fs <- sequence updates -> runSdlApp (foldl' (flip id) demoOptions fs) . demoUi =<< newSdlDemo
       (_, _, errors) -> putStr (concat errors <> usageInfo usage options)
   where
     usage = "Usage: nano-ui-sdl-demo [OPTIONS]\n       nano-ui-sdl-demo --record DIR  (record the README video's frames)"

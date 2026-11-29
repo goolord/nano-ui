@@ -32,45 +32,37 @@ toggleWith' flag f txt v = do
 -- Space/Enter toggles the value in place.
 --
 -- > checkbox "Dark mode" settings.darkMode
-{-# INLINE checkbox #-}
 checkbox :: Text -> Var Bool -> NanoUI ()
-checkbox txt v = void (checkbox' txt v)
+checkbox txt v = void (toggleWith' buttonFlagChoice id txt v)
 
 -- | 'checkbox' returning its 'Response'.
-{-# INLINE checkbox' #-}
 checkbox' :: Text -> Var Bool -> NanoUI Response
-checkbox' = checkboxWith' id
+checkbox' txt v = toggleWith' buttonFlagChoice id txt v
 
 -- | 'checkbox' with a layout modifier: @checkboxWith alignMiddle@ centers it in
 -- a row taller than itself, and @checkboxWith fillW@ gives it the row.
-{-# INLINE checkboxWith #-}
 checkboxWith :: (Layout -> Layout) -> Text -> Var Bool -> NanoUI ()
-checkboxWith f txt v = void (checkboxWith' f txt v)
+checkboxWith f txt v = void (toggleWith' buttonFlagChoice f txt v)
 
 -- | 'checkboxWith' returning its 'Response'.
-{-# INLINE checkboxWith' #-}
 checkboxWith' :: (Layout -> Layout) -> Text -> Var Bool -> NanoUI Response
-checkboxWith' = toggleWith' buttonFlagChoice
+checkboxWith' f txt v = toggleWith' buttonFlagChoice f txt v
 
 -- | Toggle button bound to mutable state ('Var'): filled in the tone's color
 -- while on, a plain button while off. A click or Space/Enter toggles it in place.
 --
 -- > toggleButton Warning "M" muted
-{-# INLINE toggleButton #-}
 toggleButton :: Tone -> Text -> Var Bool -> NanoUI ()
-toggleButton t txt v = void (toggleButton' t txt v)
+toggleButton t txt v = void (toggleWith' (buttonToneStyle t) id txt v)
 
 -- | 'toggleButton' returning its 'Response'.
-{-# INLINE toggleButton' #-}
 toggleButton' :: Tone -> Text -> Var Bool -> NanoUI Response
-toggleButton' = toggleButtonWith' id
+toggleButton' t txt v = toggleWith' (buttonToneStyle t) id txt v
 
 -- | 'toggleButton' with a layout modifier: @toggleButtonWith (fixedWH 32 30)@.
-{-# INLINE toggleButtonWith #-}
 toggleButtonWith :: (Layout -> Layout) -> Tone -> Text -> Var Bool -> NanoUI ()
-toggleButtonWith f t txt v = void (toggleButtonWith' f t txt v)
+toggleButtonWith f t txt v = void (toggleWith' (buttonToneStyle t) f txt v)
 
 -- | 'toggleButtonWith' returning its 'Response'.
-{-# INLINE toggleButtonWith' #-}
 toggleButtonWith' :: (Layout -> Layout) -> Tone -> Text -> Var Bool -> NanoUI Response
-toggleButtonWith' f t = toggleWith' (buttonToneStyle t) f
+toggleButtonWith' f t txt v = toggleWith' (buttonToneStyle t) f txt v

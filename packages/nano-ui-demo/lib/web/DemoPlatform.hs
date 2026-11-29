@@ -3,21 +3,11 @@
 -- Inter, the installed families once the user lets the browser list them,
 -- and the font service's; the data files are compiled into the module; and
 -- the File Dialogs section opens files and folders by their contents and
--- saves through the browser. The SDL build has a module of the same name in @examples/sdl@
--- with the same exports.
+-- saves through the browser. The SDL build has a matching adapter in
+-- @lib/sdl/DemoPlatform.hs@.
 module DemoPlatform
-  ( backendLabel
-  , FontList
-  , newFontList
-  , fontFamilies
-  , setUiFontFamily
-  , readDataFile
-  , FileDialogState
-  , newFileDialogState
-  , fileDialogSection
-  , debugStats
-  , diagnosticsRows
-  , formatExplainRows
+  ( newWebPlatform
+  , newWebDemo
   ) where
 
 import Control.Exception (displayException)
@@ -26,6 +16,8 @@ import Data.ByteString qualified as BS
 import Data.Foldable (for_)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Demo (DemoState, newDemo)
+import DemoBackend (DemoPlatform (..))
 import NanoUI
 import NanoUI.Backend.SdlWeb
   ( CoreDebugSnapshot (..)
@@ -47,6 +39,27 @@ import NanoUI.Backend.SdlWeb
 import Text.Printf (printf)
 
 import DemoFiles (dataFiles)
+
+-- | Build the browser 'DemoPlatform' adapter.
+newWebPlatform :: IO DemoPlatform
+newWebPlatform = do
+  fonts <- newFontList
+  dialog <- newFileDialogState
+  pure
+    DemoPlatform
+      { dpBackendLabel = backendLabel
+      , dpFontFamilies = fontFamilies fonts
+      , dpSetUiFontFamily = setUiFontFamily
+      , dpReadDataFile = readDataFile
+      , dpFileDialogSection = fileDialogSection dialog
+      , dpDebugStats = debugStats
+      , dpDiagnosticsRows = diagnosticsRows
+      , dpFormatExplainRows = formatExplainRows
+      }
+
+-- | Create the widget sampler state backed by the browser runtime.
+newWebDemo :: IO DemoState
+newWebDemo = newDemo =<< newWebPlatform
 
 -- | The backend's name, shown in the sampler's title bar.
 backendLabel :: Text

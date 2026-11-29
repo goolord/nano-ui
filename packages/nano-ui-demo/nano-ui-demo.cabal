@@ -71,36 +71,101 @@ common sdl-app
 common sdl-exe
     import:           sdl-app
     import:           rts-options
-    hs-source-dirs:   examples
     if os(windows)
         ghc-options: -optl-mconsole
 
--- Internal helpers shared by the demos, profile runner, and self-tests.
+-- Internal SDL helpers and the SDL3 platform adapter for Demo, compiled once
+-- for all SDL demo executables, profile runner, and self-tests.
 library demo-common
     import:           sdl-app
     visibility:       private
-    hs-source-dirs:   lib
+    hs-source-dirs:   lib/sdl
     exposed-modules:
         DemoApp
-        DemoData
+        DemoPlatform
         SdlRecord
+    other-modules:    Paths_nano_ui_demo
+    autogen-modules:  Paths_nano_ui_demo
     build-depends:
         bytestring ^>=0.12,
         filepath ^>=1.5,
         JuicyPixels ^>=3.3,
         nano-ui ^>=0.2,
-        nano-ui-diagrams ^>=0.2,
+        nano-ui-demo:demo-view,
         nano-ui-sdl ^>=0.2,
         text ^>=2.1
 
+-- Backend-independent sampler view, shared data, and platform record. Compiled
+-- once and shared by the SDL executables, self-tests, and browser sampler.
+library demo-view
+    import:           extensions
+    import:           warnings
+    visibility:       private
+    hs-source-dirs:   lib, examples
+    exposed-modules:
+        Demo
+        DemoBackend
+        DemoData
+    build-depends:
+        base >=4.20 && <4.23,
+        bytestring ^>=0.12,
+        diagrams-lib >=1.6 && <1.7,
+        JuicyPixels ^>=3.3,
+        nano-ui ^>=0.2,
+        nano-ui-diagrams ^>=0.2,
+        text ^>=2.1,
+        vector ^>=0.13
+    if !flag(sdl) && !flag(web)
+        buildable: False
+
+-- Backend-independent Bloom and Landing views, compiled once and shared by the
+-- native SDL executables and the browser landing build.
+library demo-landing
+    import:           extensions
+    import:           warnings
+    visibility:       private
+    hs-source-dirs:   examples
+    exposed-modules:
+        Bloom
+        Landing
+    build-depends:
+        base >=4.20 && <4.23,
+        nano-ui ^>=0.2,
+        nano-ui-shader ^>=0.2,
+        text ^>=2.1
+    if !flag(sdl) && !flag(web)
+        buildable: False
+
+-- Full SDL demo apps shared between their executables and nano-ui-demo-test.
+library demo-apps
+    import:           sdl-app
+    visibility:       private
+    hs-source-dirs:   examples
+    exposed-modules:
+        Logs
+        Notepad
+    build-depends:
+        bytestring ^>=0.12,
+        nano-ui ^>=0.2,
+        nano-ui-sdl ^>=0.2,
+        text ^>=2.1,
+        vector ^>=0.13
+
 -- The book's code. Chapters include anchored regions of these modules, so
--- every snippet in book/src compiles. Nothing calls them.
+-- every snippet in book/src compiles. Nothing calls them, so skip
+-- optimization passes (cabal check rejects -O0 in ghc-options).
 library book-examples
     import:           sdl-app
     visibility:       private
     hs-source-dirs:   book
     default-extensions: OverloadedRecordDot
-    ghc-options:      -Wno-missing-export-lists
+    ghc-options:
+        -Wno-missing-export-lists
+        -fignore-interface-pragmas
+        -fmax-simplifier-iterations=0
+        -fno-specialise
+        -fno-full-laziness
+        -fno-strictness
     exposed-modules:
         Book.Architecture
         Book.Async
@@ -136,23 +201,6 @@ library book-examples
         primitive ^>=0.9,
         text ^>=2.1
 
--- What examples/Demo.hs needs, for each SDL component that compiles it.
--- Its backend's pieces come from examples/sdl/DemoPlatform.hs.
-common demo-module
-    hs-source-dirs:   examples/sdl
-    other-modules:    Paths_nano_ui_demo, DemoPlatform
-    autogen-modules:  Paths_nano_ui_demo
-    build-depends:
-        bytestring ^>=0.12,
-        diagrams-lib >=1.6 && <1.7,
-        JuicyPixels ^>=3.3,
-        nano-ui ^>=0.2,
-        nano-ui-demo:demo-common,
-        nano-ui-diagrams ^>=0.2,
-        nano-ui-sdl ^>=0.2,
-        text ^>=2.1,
-        vector ^>=0.13
-
 -- The PTY terminal and its test, which need a POSIX system.
 common terminal
     if os(windows)
@@ -171,9 +219,13 @@ common terminal
 
 executable nano-ui-sdl-demo
     import:           sdl-exe
-    import:           demo-module
+    hs-source-dirs:   examples/sdl
     main-is:          DemoMain.hs
-    other-modules:    Demo
+    build-depends:
+        nano-ui ^>=0.2,
+        nano-ui-demo:demo-common,
+        nano-ui-demo:demo-view,
+        nano-ui-sdl ^>=0.2
 
 -- The data files the browser sampler embeds. A library of its own, with no
 -- C libraries, because GHC's wasm backend runs Template Haskell with all of
@@ -195,24 +247,21 @@ library sampler-files
 -- module whose nanoMain export nano-ui-sdl-web's page calls; build it with
 -- cabal.project.wasm through nano-ui-sdl-web's scripts/build-web.sh. A
 -- native build only checks that it compiles. Its backend's pieces come from
--- examples/web/DemoPlatform.hs, and sampler-files embeds the data files.
+-- lib/web/DemoPlatform.hs, and sampler-files embeds the data files.
 executable nano-ui-web-sampler
     import:           extensions
     import:           warnings
-    hs-source-dirs:   examples, examples/web, lib
+    hs-source-dirs:   examples/web, lib/web
     main-is:          DemoMain.hs
-    other-modules:    Demo, DemoData, DemoPlatform
+    other-modules:    DemoPlatform
     build-depends:
         base >=4.20 && <4.23,
         bytestring ^>=0.12,
-        diagrams-lib >=1.6 && <1.7,
-        JuicyPixels ^>=3.3,
         nano-ui ^>=0.2,
+        nano-ui-demo:demo-view,
         nano-ui-demo:sampler-files,
-        nano-ui-diagrams ^>=0.2,
         nano-ui-sdl-web ^>=0.2,
-        text ^>=2.1,
-        vector ^>=0.13
+        text ^>=2.1
     if arch(wasm32)
         ghc-options: -no-hs-main -optl-mexec-model=reactor "-optl-Wl,--export=hs_init,--export=nanoMain"
     if !flag(web)
@@ -224,15 +273,13 @@ executable nano-ui-web-sampler
 executable nano-ui-web-landing
     import:           extensions
     import:           warnings
-    hs-source-dirs:   examples, examples/web
+    hs-source-dirs:   examples/web
     main-is:          LandingMain.hs
-    other-modules:    Bloom, Landing
     build-depends:
         base >=4.20 && <4.23,
         nano-ui ^>=0.2,
-        nano-ui-sdl-web ^>=0.2,
-        nano-ui-shader ^>=0.2,
-        text ^>=2.1
+        nano-ui-demo:demo-landing,
+        nano-ui-sdl-web ^>=0.2
     if arch(wasm32)
         ghc-options: -no-hs-main -optl-mexec-model=reactor "-optl-Wl,--export=hs_init,--export=nanoMain"
     if !flag(web)
@@ -240,44 +287,50 @@ executable nano-ui-web-landing
 
 executable nano-ui-sdl-profile
     import:           sdl-exe
-    import:           demo-module
+    hs-source-dirs:   examples/sdl
     main-is:          Profile.hs
-    other-modules:    Demo
-    build-depends:    primitive ^>=0.9
+    build-depends:
+        bytestring ^>=0.12,
+        nano-ui ^>=0.2,
+        nano-ui-demo:demo-common,
+        nano-ui-demo:demo-view,
+        nano-ui-diagrams ^>=0.2,
+        nano-ui-sdl ^>=0.2,
+        primitive ^>=0.9,
+        text ^>=2.1
 
 -- Renders the demo's Plots tab to an SVG file, headlessly. Widget chrome
 -- comes from the frame's vertex buffer, vector drawings from their cached
 -- draw ops through nano-ui-svg, and text from the raster spans.
 executable nano-ui-demo-svg
     import:           sdl-exe
-    import:           demo-module
+    hs-source-dirs:   examples/sdl
     main-is:          DemoSvg.hs
-    other-modules:    Demo
-    build-depends:    nano-ui-svg ^>=0.2
+    build-depends:
+        nano-ui ^>=0.2,
+        nano-ui-demo:demo-common,
+        nano-ui-demo:demo-view,
+        nano-ui-svg ^>=0.2,
+        text ^>=2.1
 
 executable nano-ui-sdl-notepad
     import:           sdl-exe
-    main-is:          Notepad.hs
-    ghc-options:      -main-is Notepad
+    hs-source-dirs:   examples/sdl
+    main-is:          NotepadMain.hs
     build-depends:
-        bytestring ^>=0.12,
-        nano-ui ^>=0.2,
-        nano-ui-sdl ^>=0.2,
-        text ^>=2.1
+        nano-ui-demo:demo-apps
 
 executable nano-ui-sdl-logs
     import:           sdl-exe
-    main-is:          Logs.hs
-    ghc-options:      -main-is Logs
+    hs-source-dirs:   examples/sdl
+    main-is:          LogsMain.hs
     build-depends:
-        nano-ui ^>=0.2,
-        nano-ui-sdl ^>=0.2,
-        text ^>=2.1,
-        vector ^>=0.13
+        nano-ui-demo:demo-apps
 
 executable nano-ui-sdl-terminal
     import:           sdl-exe
     import:           terminal
+    hs-source-dirs:   examples
     main-is:          Terminal.hs
     ghc-options:      -main-is Terminal
 
@@ -285,6 +338,7 @@ executable nano-ui-sdl-terminal
 -- library packages, never on demo-common, so it can be copied out whole.
 common example
     import:           sdl-exe
+    hs-source-dirs:   examples
     build-depends:
         nano-ui ^>=0.2,
         nano-ui-sdl ^>=0.2
@@ -351,24 +405,24 @@ executable nano-ui-example-animation
 
 -- The landing page's first tab on its own.
 executable nano-ui-example-bloom
-    import:           example
+    import:           sdl-exe
     hs-source-dirs:   examples/sdl
     main-is:          BloomMain.hs
-    other-modules:    Bloom
     build-depends:
-        nano-ui-shader ^>=0.2,
-        text ^>=2.1
+        nano-ui ^>=0.2,
+        nano-ui-demo:demo-landing,
+        nano-ui-sdl ^>=0.2
 
 -- The landing page's program in an SDL window; nano-ui-web-landing is the
 -- browser build of the same view.
 executable nano-ui-sdl-landing
-    import:           example
+    import:           sdl-exe
     hs-source-dirs:   examples/sdl
     main-is:          LandingMain.hs
-    other-modules:    Bloom, Landing
     build-depends:
-        nano-ui-shader ^>=0.2,
-        text ^>=2.1
+        nano-ui ^>=0.2,
+        nano-ui-demo:demo-landing,
+        nano-ui-sdl ^>=0.2
 
 executable nano-ui-example-images
     import:           example
@@ -416,6 +470,7 @@ executable nano-ui-example-live-chart
 
 executable nano-ui-example-elm
     import:           sdl-exe
+    hs-source-dirs:   examples
     main-is:          Elm.hs
     build-depends:
         nano-ui-emit ^>=0.2,
@@ -426,22 +481,25 @@ executable nano-ui-example-elm
 test-suite nano-ui-demo-test
     import:           sdl-app
     import:           rts-options
-    import:           demo-module
     type:             exitcode-stdio-1.0
     main-is:          DemoTest.hs
-    hs-source-dirs:   test, examples
+    hs-source-dirs:   test
     other-modules:
-        Demo
-        Logs
-        Notepad
         DemoSelftest
         Drive
         LogsSelftest
         NotepadSelftest
         ImeSelftest
     build-depends:
+        bytestring ^>=0.12,
         directory ^>=1.3,
-        sdl3-bindgen-sys >=0.0.0.2 && <0.0.2
+        nano-ui ^>=0.2,
+        nano-ui-demo:demo-apps,
+        nano-ui-demo:demo-common,
+        nano-ui-demo:demo-view,
+        nano-ui-sdl ^>=0.2,
+        sdl3-bindgen-sys >=0.0.0.2 && <0.0.2,
+        text ^>=2.1
     -- A console program, as the executables are: a Windows GUI program
     -- drops the message of the check that failed.
     if os(windows)

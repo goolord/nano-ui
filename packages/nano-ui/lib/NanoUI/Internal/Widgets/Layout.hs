@@ -60,7 +60,7 @@ module NanoUI.Internal.Widgets.Layout
   )
 where
 
-import Control.Monad (void, when)
+import Control.Monad (when)
 import Data.Text (Text)
 import NanoUI.Internal.Context (Context (..), getPrevRect, intKey, recordLayoutRead, registerFocusable)
 import NanoUI.Internal.Layout.ScrollGeometry
@@ -99,7 +99,6 @@ panelWith' :: (Layout -> Layout) -> NanoUI a -> NanoUI (a, Response)
 panelWith' f = withDefaultWith f (containerResponse NodePanel)
 
 -- | Full-width panel tinted by a color, with a matching border. See 'calloutWith'.
-{-# INLINE callout #-}
 callout :: Color -> NanoUI a -> NanoUI a
 callout borderCol = calloutWith borderCol id
 
@@ -110,7 +109,6 @@ calloutTheme col t =
 -- | A panel tinted with @col@: a border in it and a faint wash of it over the
 -- panel color. The tint applies to the callout's own panel and to panels
 -- nested in it.
-{-# INLINE calloutWith #-}
 calloutWith :: Color -> (Layout -> Layout) -> NanoUI a -> NanoUI a
 calloutWith col f = styled (calloutTheme col) . panelWith (f . padXY 10 6 . gap 8 . fillW)
 
@@ -120,19 +118,16 @@ calloutWith' col f = styled (calloutTheme col) . panelWith' (f . padXY 10 6 . ga
 
 -- | Full-width callout panel tinted by a semantic theme 'Tone' (for example,
 -- @calloutTone Warning@ or @calloutTone Danger@).
-{-# INLINE calloutTone #-}
 calloutTone :: Tone -> NanoUI a -> NanoUI a
 calloutTone t = calloutToneWith t id
 
 -- | 'calloutTone' with a layout modifier.
-{-# INLINE calloutToneWith #-}
 calloutToneWith :: Tone -> (Layout -> Layout) -> NanoUI a -> NanoUI a
 calloutToneWith t f body = do
   col <- flip toneColor t <$> uiTheme
   calloutWith col f body
 
 -- | 'calloutToneWith' returning its 'Response'.
-{-# INLINE calloutToneWith' #-}
 calloutToneWith' :: Tone -> (Layout -> Layout) -> NanoUI a -> NanoUI (a, Response)
 calloutToneWith' t f body = do
   col <- flip toneColor t <$> uiTheme
@@ -317,14 +312,18 @@ responsiveRowColIn breakpoint f child =
     (const child)
 
 -- | A line of text. Newlines start new lines.
-{-# INLINE label #-}
 label :: Text -> NanoUI ()
-label txt = void (label' txt)
+label txt = do
+  base <- askDefaultLayout
+  wid <- nextId
+  addWidgetVoid wid NodeText txt 0 base
 
 -- | 'label' returning its 'Response', for a tooltip or an anchored popup.
-{-# INLINE label' #-}
 label' :: Text -> NanoUI Response
-label' = labelWith' id
+label' txt = do
+  base <- askDefaultLayout
+  wid <- nextId
+  addWidget wid NodeText txt 0 base
 
 -- | 'label' with a layout modifier, for example @labelWith fontMono@.
 --
@@ -332,18 +331,19 @@ label' = labelWith' id
 -- label with 'fillW' or 'maxW' instead ends in @...@ where it is cut, so
 -- @labelWith fillW name@ beside a row's buttons uses the remaining width.
 -- 'NanoUI.truncateTextUi' cuts text the same way for a drawing.
-{-# INLINE labelWith #-}
 labelWith :: (Layout -> Layout) -> Text -> NanoUI ()
-labelWith f txt = void (labelWith' f txt)
+labelWith f txt = do
+  base <- askDefaultLayout
+  wid <- nextId
+  addWidgetVoid wid NodeText txt 0 (f base)
 
 -- | 'labelWith' returning geometry and interaction information in a 'Response'.
-{-# INLINE labelWith' #-}
 labelWith' :: (Layout -> Layout) -> Text -> NanoUI Response
 labelWith' f txt = do
   base <- askDefaultLayout
-  labelEx (f base) txt
+  wid <- nextId
+  addWidget wid NodeText txt 0 (f base)
 
-{-# INLINE labelEx #-}
 labelEx :: Layout -> Text -> NanoUI Response
 labelEx layout txt = do
   wid <- nextId
@@ -407,23 +407,19 @@ center = layersWith grow . columnWith (tight . alignCenter . alignMiddle)
 
 -- | Scroll along the current layout direction, vertical by default. Constrain
 -- the viewport size so content can overflow it; the body still runs each frame.
-{-# INLINE scroll #-}
 scroll :: NanoUI a -> NanoUI a
 scroll = scrollWith id
 
 -- | 'scroll' with modified viewport layout. Use 'scrollWith'' when scroll
 -- commands or overlays need the container's 'Response' ('respId', 'respRect').
-{-# INLINE scrollWith #-}
 scrollWith :: LayoutModifier -> NanoUI a -> NanoUI a
-scrollWith f child = fst <$> scrollWith' f child
+scrollWith = scrollFrom (scrollDefault1D . layoutDirection)
 
 -- | 'scrollWith' returning the body's result and the container's 'Response',
 -- whose 'respId' keys its scroll offset.
-{-# INLINE scrollWith' #-}
 scrollWith' :: LayoutModifier -> NanoUI a -> NanoUI (a, Response)
 scrollWith' = scrollFrom' (scrollDefault1D . layoutDirection)
 
-{-# INLINE scrollAreaIdConfigured #-}
 scrollAreaIdConfigured :: WidgetId -> Layout -> ScrollConfig -> NanoUI a -> NanoUI a
 scrollAreaIdConfigured wid layout cfg child = do
   idx <- withContext $ \ctx -> do
@@ -438,31 +434,32 @@ scrollAreaIdConfigured wid layout cfg child = do
   withContainerNode False idx child
 
 -- | Scroll container on both axes.
-{-# INLINE scroll2D #-}
 scroll2D :: NanoUI a -> NanoUI a
 scroll2D = scroll2DWith id
 
 -- | 'scroll2D' with modified viewport layout.
-{-# INLINE scroll2DWith #-}
 scroll2DWith :: LayoutModifier -> NanoUI a -> NanoUI a
-scroll2DWith f child = fst <$> scroll2DWith' f child
+scroll2DWith = scrollFrom (const scroll2DConfig)
 
 -- | 'scroll2DWith' returning the body's result and the container's 'Response'.
-{-# INLINE scroll2DWith' #-}
 scroll2DWith' :: LayoutModifier -> NanoUI a -> NanoUI (a, Response)
 scroll2DWith' = scrollFrom' (const scroll2DConfig)
 
 -- | Scroll container with an explicit 'ScrollConfig' and viewport layout.
-{-# INLINE scrollConfigured #-}
 scrollConfigured :: ScrollConfig -> LayoutModifier -> NanoUI a -> NanoUI a
-scrollConfigured cfg f child = fst <$> scrollConfigured' cfg f child
+scrollConfigured cfg = scrollFrom (const cfg)
 
 -- | 'scrollConfigured' returning the body's result and the container's 'Response'.
-{-# INLINE scrollConfigured' #-}
 scrollConfigured' :: ScrollConfig -> LayoutModifier -> NanoUI a -> NanoUI (a, Response)
 scrollConfigured' cfg = scrollFrom' (const cfg)
 
-{-# INLINE scrollFrom' #-}
+scrollFrom ::
+  (Layout -> ScrollConfig) -> LayoutModifier -> NanoUI a -> NanoUI a
+scrollFrom config f child = do
+  layout <- f <$> askDefaultLayout
+  wid <- nextId
+  scrollAreaIdConfigured wid layout (config layout) child
+
 scrollFrom' ::
   (Layout -> ScrollConfig) -> LayoutModifier -> NanoUI a -> NanoUI (a, Response)
 scrollFrom' config f child = do

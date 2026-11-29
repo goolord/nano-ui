@@ -18,8 +18,8 @@
 --
 -- This view runs on both desktop SDL3 (@examples/sdl/DemoMain.hs@) and the
 -- browser (@examples/web/DemoMain.hs@). Platform-specific pieces (font lists,
--- bundled data files, file dialogs, and debug stats) come from "DemoPlatform",
--- resolved from each build's directory.
+-- bundled data files, file dialogs, and debug stats) are supplied through
+-- 'DemoPlatform' from "DemoBackend".
 module Demo
   ( DemoState
   , newDemo
@@ -48,22 +48,21 @@ import NanoUI.Widgets.PaneGrid
 import System.Environment (lookupEnv)
 import Text.Printf (printf)
 
+import DemoBackend (DemoPlatform (..))
 import DemoData
-import DemoPlatform
 
 -- State -----------------------------------------------------------------------
 
 -- | What the tabs keep beyond their positional Vars, made once by 'newDemo'.
 data DemoState = DemoState
-  { demoAccentColor :: !(Var Color)
-  , demoOpenDialog :: !FileDialogState
+  { demoPlatform :: !DemoPlatform
+  , demoAccentColor :: !(Var Color)
   , demoDocs :: !(Var [Int])
   , demoIcons :: !(Either String Icons)
   , demoGifTask :: !(Task () (Either String [GifFrame]))
   , demoSwatchImages :: ![ImageHandle Text]
   , demoLandscapeImage :: !(ImageHandle Text)
   , demoPlotCache :: !PlotCache
-  , demoFonts :: !FontList
   , demoDebugAtStart :: !Bool
   -- ^ @NANO_DEBUG_OPEN@ opens the Debug window at start.
   }
@@ -75,37 +74,35 @@ data GifFrame = GifFrame !(ImageHandle ()) !Int !Int !BS.ByteString
 
 -- | Make a demo's state. Call it once, before the session, and draw it with
 -- 'demoUi'.
-newDemo :: IO DemoState
-newDemo = do
+newDemo :: DemoPlatform -> IO DemoState
+newDemo demoPlatform = do
   demoAccentColor <- newVar (colorRGBA 204 102 102 255)
-  demoOpenDialog <- newFileDialogState
   demoDocs <- newVar [1, 2, 3]
-  demoIcons <- loadIcons
+  demoIcons <- loadIcons (dpReadDataFile demoPlatform)
   demoGifTask <- newTask
   demoSwatchImages <- mapM (const newImageHandle) demoSwatches
   demoLandscapeImage <- newImageHandle
   demoPlotCache <- newPlotCache
-  demoFonts <- newFontList
   demoDebugAtStart <- isJust <$> lookupEnv "NANO_DEBUG_OPEN"
   pure DemoState {..}
 
-loadIcons :: IO (Either String Icons)
-loadIcons = do
+loadIcons :: (FilePath -> IO BS.ByteString) -> IO (Either String Icons)
+loadIcons readData = do
   svgs <- mapM (\name -> loadIcon ("data/icons/" <> name <> ".svg")) ["clock", "check", "star", "face"]
   pure $ case sequence svgs of
     Right [clock, check, star, face] -> Right (Icons clock check star face)
     Right _ -> Left "expected four icons"
     Left err -> Left err
   where
-    loadIcon path = either (\(err :: IOException) -> Left (show err)) parseSvg <$> try (readDataFile path)
+    loadIcon path = either (\(err :: IOException) -> Left (show err)) parseSvg <$> try (readData path)
 
 -- | Decode a GIF data file with JuicyPixels into its frames, each with an
 -- image handle of its own, or an error message. It runs on a task's worker
 -- thread, so the pixels are decoded there and registering them only copies.
-loadGif :: FilePath -> IO (Either String [GifFrame])
-loadGif path = do
+loadGif :: (FilePath -> IO BS.ByteString) -> FilePath -> IO (Either String [GifFrame])
+loadGif readData path = do
   result <- try $ do
-    images <- either fail pure . JP.decodeGifImages =<< readDataFile path
+    images <- either fail pure . JP.decodeGifImages =<< readData path
     when (null images) (fail "the file has no frames")
     forM images $ \img -> do
       let rgba = JP.convertRGBA8 img
@@ -168,7 +165,7 @@ demoUi st = do
       panelWith (padXY 16 12 . fillW) $
         rowWith (tight . gap 12 . alignMiddle . fillW) $ do
           labelWith (tight . alignMiddle . fontMedium . fontSize 22) "nano-ui"
-          labelWith (tight . alignMiddle . fontMuted) (backendLabel <> " / Widget sampler")
+          labelWith (tight . alignMiddle . fontMuted) (dpBackendLabel (demoPlatform st) <> " / Widget sampler")
           flex
           -- F1 and F12 do what the buttons do.
           about <- button "About"
@@ -183,7 +180,7 @@ demoUi st = do
         -- Only the selected tab's body runs.
         panelWith (padAll 16 . gap 12 . fillW) $
           enumTabs activeTab (tabView st vals)
-  floatingWindow debugOpen "Debug" debugBody
+  floatingWindow debugOpen "Debug" (debugBody (demoPlatform st))
   modal aboutOpen "About" $ do
     heading "nano-ui"
     muted "Immediate-mode GUI for Haskell."
@@ -202,7 +199,7 @@ tabView st vals = \case
   Tabs -> tabsTab (demoDocs st)
   Panes -> panesTab
   Plots -> plotsTab (demoPlotCache st)
-  Diagnostics -> diagnosticsTab
+  Diagnostics -> diagnosticsTab (demoPlatform st)
 
 -- | Every value the tabs edit, read where it is shown: edit a control and its
 -- row changes on the same frame. A narrow window folds it behind a button.
@@ -286,7 +283,7 @@ controlsTab st vals@Values {..} = do
   separator
   popupsAndMenus valPicked
   separator
-  fileDialogSection (demoOpenDialog st) valOpened
+  dpFileDialogSection (demoPlatform st) valOpened
   separator
   dragAndDrop valDropped
 
@@ -321,12 +318,12 @@ appearanceControls st theme font = do
   heading "Appearance"
   field "Theme" (radio (map fst themes) theme)
   snd . (themes !!) =<< readVar theme
-  families <- fontFamilies (demoFonts st)
+  families <- dpFontFamilies (demoPlatform st)
   fontResp <- field "Font" (comboBox' "Font" families font)
   tooltip fontResp "Type to filter; Enter applies, Esc reverts."
   when (respChanged fontResp) $ do
     family <- readVar font
-    unless (T.null family) (setUiFontFamily family)
+    unless (T.null family) (dpSetUiFontFamily (demoPlatform st) family)
   separator
   heading "Accent"
   muted "Choose a color or enter an exact value."
@@ -377,7 +374,7 @@ graphicsTab st = do
   separator
   iconsAndAdornments (demoIcons st)
   separator
-  animatedGif (demoGifTask st)
+  animatedGif (dpReadDataFile (demoPlatform st)) (demoGifTask st)
   separator
   pulsingBar
 
@@ -480,9 +477,9 @@ iconsAndAdornments (Right Icons {..}) = do
 -- | An animated GIF decoded on a worker thread ('useTask') while this tab is
 -- open. Each frame gets its own image handle; the clock steps every 100 ms,
 -- scheduling the next wake only while the GIF is visible on screen.
-animatedGif :: Task () (Either String [GifFrame]) -> NanoUI ()
-animatedGif task = do
-  decoded <- useTask task () (loadGif "data/lick.gif")
+animatedGif :: (FilePath -> IO BS.ByteString) -> Task () (Either String [GifFrame]) -> NanoUI ()
+animatedGif readData task = do
+  decoded <- useTask task () (loadGif readData "data/lick.gif")
   scope $ case decoded of
     Nothing -> muted "Loading lick.gif..."
     Just (Left err) -> muted ("Could not load lick.gif: " <> T.pack err)
@@ -791,13 +788,13 @@ pathSample theme (Rect x y _ h) = do
 
 -- The Debug window ------------------------------------------------------------
 
--- | The backend's frame statistics ('debugStats'), which the SDL backend
+-- | The backend's frame statistics ('dpDebugStats'), which the SDL backend
 -- samples four times a second while something asks for them (here, while
 -- the window is open), and the layout overlay.
-debugBody :: NanoUI ()
-debugBody =
+debugBody :: DemoPlatform -> NanoUI ()
+debugBody platform =
   columnWith (tight . gap 4 . minW 300 . fillW) $ do
-    debugStats
+    dpDebugStats platform
     -- The overlay outlines every layout node; the rows describe the one under
     -- the pointer. Its switch lives in the context, so the checkbox edits a
     -- copy.
@@ -805,15 +802,15 @@ debugBody =
     on <- explainingLayout
     (_, explain) <- withValue on (checkbox "Outline layout nodes")
     explainLayout explain
-    scope $ when explain (mapM_ (uncurry kvMono) . formatExplainRows =<< explainedNode)
+    scope $ when explain (mapM_ (uncurry kvMono) . dpFormatExplainRows platform =<< explainedNode)
 
 -- Diagnostics -----------------------------------------------------------------
 
 -- | Headline frame statistics displayed inline without opening the Debug
 -- window. Reading stats keeps backend sampling active only while this tab is open.
-diagnosticsTab :: NanoUI ()
-diagnosticsTab = do
+diagnosticsTab :: DemoPlatform -> NanoUI ()
+diagnosticsTab platform = do
   heading "Diagnostics"
   muted "Updated four times a second while this tab is open. Press F12 for the full Debug window."
   separator
-  diagnosticsRows
+  dpDiagnosticsRows platform

@@ -40,9 +40,10 @@ import NanoUI.Svg (Svg)
 -- or by Enter or Space while focused.
 --
 -- > whenM (button "Save") saveDocument
-{-# INLINE button #-}
 button :: Text -> NanoUI Bool
-button txt = respClicked <$> button' txt
+button txt = do
+  lay <- widgetBaseLayout defaultLayout id
+  respClicked <$> buttonStyledEx True txt 0 lay 0
 
 -- | 'button' returning its 'Response', for tooltips, anchored popups, or
 -- hover state.
@@ -50,18 +51,19 @@ button txt = respClicked <$> button' txt
 -- > help <- button' "Help"
 -- > tooltip help "Open the manual"
 -- > when (respClicked help) openManual
-{-# INLINE button' #-}
 button' :: Text -> NanoUI Response
-button' = buttonWith' id
+button' txt = do
+  lay <- widgetBaseLayout defaultLayout id
+  buttonStyledEx True txt 0 lay 0
 
 -- | 'button' with a layout modifier.
 --
 -- > whenM (buttonWith (fixedW 120) "Submit") submitForm
-{-# INLINE buttonWith #-}
 buttonWith :: (Layout -> Layout) -> Text -> NanoUI Bool
-buttonWith f txt = respClicked <$> buttonWith' f txt
+buttonWith f txt = do
+  lay <- widgetBaseLayout defaultLayout f
+  respClicked <$> buttonStyledEx True txt 0 lay 0
 
-{-# INLINE buttonWith' #-}
 -- | 'buttonWith' returning the full response; activation is in @respClicked@.
 buttonWith' :: (Layout -> Layout) -> Text -> NanoUI Response
 buttonWith' f txt = do

@@ -41,6 +41,7 @@ import DemoData
   , weeklyBars
   )
 import Demo qualified
+import DemoPlatform (newSdlDemo)
 
 iterations :: Int
 iterations = 40
@@ -66,7 +67,7 @@ main = do
   ctx0 <- newPixelContext
   -- The workloads repeat one scene: time their paint instead of reusing it.
   setDrawReuse ctx0 False
-  state <- Demo.newDemo
+  state <- newSdlDemo
   withSdlBench ctx0 $ \ctx sdlEnv -> do
     let demoUi = Demo.demoUi state
     plotCache <- newPlotCache

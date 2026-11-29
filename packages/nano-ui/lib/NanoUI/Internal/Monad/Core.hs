@@ -420,7 +420,13 @@ themed theme = styled (const theme)
 {-# INLINE disabledWhen #-}
 disabledWhen :: Bool -> NanoUI a -> NanoUI a
 disabledWhen False m = m
-disabledWhen True m =
+disabledWhen True m = disabledScope m
+
+-- | Out-of-line active path for 'disabledWhen', so call sites only test the
+-- flag inline.
+{-# NOINLINE disabledScope #-}
+disabledScope :: NanoUI a -> NanoUI a
+disabledScope m =
   -- The view inside sees no presses, keys or wheel, so no widget's own input
   -- handling can fire; the frame's focus and click passes check the scope.
   localBothInputs (\i -> (stripInteractionInput i) {inputButtonsHeld = noButtons, inputKeysHeld = mempty})

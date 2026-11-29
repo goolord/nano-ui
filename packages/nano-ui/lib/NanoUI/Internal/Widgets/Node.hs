@@ -35,6 +35,7 @@ module NanoUI.Internal.Widgets.Node
   , dropdownBodyInput
   , inDropdownScope
   , addWidget
+  , addWidgetVoid
   , addWidgetStyled
   , addWidgetNode
   , addWidgetWithOptions
@@ -386,6 +387,30 @@ addWidget ::
   -> Layout
   -> NanoUI Response
 addWidget wid nt txt value layout = addWidgetStyled wid nt txt value layout 0
+
+-- | Add a passive node (such as a plain label) without computing an
+-- interaction 'Response'.
+{-# INLINE addWidgetVoid #-}
+addWidgetVoid ::
+  WidgetId
+  -> NodeType
+  -> Text
+  -> Float
+  -> Layout
+  -> NanoUI ()
+addWidgetVoid wid nt txt value layout = do
+  ctx <- askContext
+  liftIO $ do
+    parent <- currentParent ctx
+    let na = ctxNodeArena ctx
+    idx <- addNodeFromLayout na nt parent layout
+    setNodeText na idx txt
+    setNodeValue na idx value
+    setStyleIdx na idx $ case nt of
+      NodeText -> packTextNodeStyle layout 0
+      NodeButton -> labelFontStyle layout
+      _ -> 0
+    setWidgetId na idx wid
 
 {-# INLINE addWidgetStyled #-}
 addWidgetStyled ::

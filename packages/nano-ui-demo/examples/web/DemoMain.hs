@@ -9,10 +9,11 @@ module Main (main) where
 import NanoUI
 import NanoUI.Backend.SdlWeb (SdlWebOptions (..), WebFontService (..), defaultSdlWebOptions, runSdlWebApp)
 
-import Demo (demoUi, newDemo)
+import Demo (demoUi)
+import DemoPlatform (newWebDemo)
 
 main :: IO ()
-main = runSdlWebApp webOptions . demoUi =<< newDemo
+main = runSdlWebApp webOptions . demoUi =<< newWebDemo
 
 #if defined(wasm32_HOST_ARCH)
 foreign export javascript "nanoMain" main :: IO ()

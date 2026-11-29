@@ -42,68 +42,82 @@ import NanoUI.Internal.Atlas qualified as Atlas
 import NanoUI.Internal.Context (Context (..), frameNumber, registerImage, releaseImage)
 import NanoUI.Internal.Draw (getDrawSnapScale)
 import NanoUI.Internal.Layout.Arena (NodeType (..))
-import NanoUI.Internal.Monad (NanoUI, nextId, uiTheme, withContext)
+import NanoUI.Internal.Monad (NanoUI, askDefaultLayout, nextId, uiTheme, withContext)
 import NanoUI.Svg (Svg, parseSvg, rasterizeSvgIn, svgKey, svgMonochrome, svgSize)
 import NanoUI.Internal.Style
 import NanoUI.Internal.Image (ContentFit (..), ImageLook (..), fitRect, imageLook, turnedRect)
 import NanoUI.Internal.Types (Color (..), ImageId (..), Rect (..), colorRGBA, colorToWord32)
-import NanoUI.Internal.Widgets.Layout (labelEx, labelWith, panelWith, row', rowWith)
+import NanoUI.Internal.Widgets.Layout (panelWith, row', rowWith)
 import NanoUI.Internal.Widgets.Image (ImageConfig (..), defaultImageConfig, imageConfigured', imageNode)
-import NanoUI.Internal.Widgets.Node (Response, addWidgetStyled)
+import NanoUI.Internal.Widgets.Node (Response, addWidgetStyled, addWidgetVoid)
+
+{-# INLINE styledLabel #-}
+styledLabel :: (Layout -> Layout) -> Text -> NanoUI ()
+styledLabel f txt = do
+  base <- askDefaultLayout
+  wid <- nextId
+  addWidgetVoid wid NodeText txt 0 (f base)
 
 -- | Medium-weight label without padding ('fontHeading'). Uses the current
 -- font size.
 heading :: Text -> NanoUI ()
-heading = labelWith (tight . fontHeading)
+heading txt = styledLabel (tight . fontHeading) txt
 
 -- | Label in the theme's muted color.
 muted :: Text -> NanoUI ()
-muted = labelWith fontMuted
+muted txt = styledLabel fontMuted txt
 
 -- | Label using the backend's monospace font variant.
 mono :: Text -> NanoUI ()
-mono = labelWith fontMono
+mono txt = styledLabel fontMono txt
 
 -- | Label in the theme's danger color.
 danger :: Text -> NanoUI ()
-danger = labelWith fontDanger
+danger txt = styledLabel fontDanger txt
 
 -- | Label requesting bold weight.
 bold :: Text -> NanoUI ()
-bold = labelWith fontBold
+bold txt = styledLabel fontBold txt
 
 -- | Label requesting italic styling.
 italic :: Text -> NanoUI ()
-italic = labelWith fontItalic
+italic txt = styledLabel fontItalic txt
 
 -- | Label with an underline.
 underline :: Text -> NanoUI ()
-underline = labelWith fontUnderline
+underline txt = styledLabel fontUnderline txt
 
 -- | Key/value row: a muted key on the left, the value right-aligned. Trailing
 -- whitespace in the value is dropped.
 kv :: Text -> Text -> NanoUI ()
-kv = kvRow fontMuted id
+kv k v = kvRow fontMuted id k v
 
 -- | Key/value row with a monospace value.
 kvMono :: Text -> Text -> NanoUI ()
-kvMono = kvRow id fontMono
+kvMono k v = kvRow id fontMono k v
 
+{-# INLINE kvRow #-}
 kvRow :: (Layout -> Layout) -> (Layout -> Layout) -> Text -> Text -> NanoUI ()
 kvRow keyF valF k v =
   row' (tight . gap 12 . itemsCenter . fillW $ defaultLayout) $ do
-    void (labelEx (keyF . tight . minW 88 $ defaultLayout) k)
-    void (labelEx (tight . fillW . alignEnd . valF $ defaultLayout) (T.stripEnd v))
+    widK <- nextId
+    addWidgetVoid widK NodeText k 0 (keyF . tight . minW 88 $ defaultLayout)
+    widV <- nextId
+    addWidgetVoid widV NodeText (T.stripEnd v) 0 (tight . fillW . alignEnd . valF $ defaultLayout)
 
 -- | Key/value pairs as one monospace block with the keys padded to a column.
 kvBlock :: Foldable f => f (Text, Text) -> NanoUI ()
 kvBlock rows =
   let maxK = foldl' (\acc (k, _) -> max acc (T.length k)) 0 rows
       padK k = T.justifyLeft maxK ' ' k
-   in void $
-        labelEx
-          (tight . gap 0 . fontMono $ defaultLayout)
+   in do
+        wid <- nextId
+        addWidgetVoid
+          wid
+          NodeText
           (T.concat (foldr (\(k, v) rest -> padK k : "  " : v : "\n" : rest) [] rows))
+          0
+          (tight . gap 0 . fontMono $ defaultLayout)
 
 -- | Full-width panel with a 300-pixel minimum width, 12x10 padding, and 8-pixel gap.
 card :: NanoUI a -> NanoUI a

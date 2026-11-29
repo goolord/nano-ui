@@ -12,6 +12,7 @@ import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import Demo qualified
 import DemoApp (withHiddenWindow)
+import DemoPlatform (newSdlDemo)
 import NanoUI (V2 (..))
 import NanoUI.Backend (damageFullNow, runFrame)
 import NanoUI.Draw.FrameSvg (defaultFrameSvgConfig, enableSvgExport, frameToSvg)
@@ -33,7 +34,7 @@ main = do
     out = case args of
       (p : _) -> p
       [] -> "demo.svg"
-  st <- Demo.newDemo
+  st <- newSdlDemo
   svg <- capture st
   TIO.writeFile out svg
   putStrLn ("wrote " <> out <> ": " <> show (T.length svg) <> " chars")

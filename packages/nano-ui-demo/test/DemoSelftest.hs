@@ -13,6 +13,7 @@ import Data.List (sortOn)
 import Data.Text qualified as T
 import Demo qualified
 import DemoApp (withHiddenWindow)
+import DemoPlatform (newSdlDemo)
 import Drive
 import NanoUI
 import NanoUI.Backend
@@ -22,7 +23,7 @@ import NanoUI.Testing.Harness (findRightmost, spanCenter, spanLabel)
 
 selftest :: Bool -> IO ()
 selftest continuous = do
-  state <- Demo.newDemo
+  state <- newSdlDemo
   sampled <- newIORef 0
   -- The debug readout's draws counter, as the backend last refreshed it.
   let view = do

@@ -1,49 +1,57 @@
 -- | What the widget sampler ("Demo") takes from the SDL backend: installed
 -- font families, data files read from disk, native file dialogs, and the
--- backend's frame statistics. The browser build of the sampler has a
--- module of the same name in @examples/web@ with the same exports.
+-- backend's frame statistics. The browser build has a matching adapter in
+-- @lib/web/DemoPlatform.hs@.
 module DemoPlatform
-  ( backendLabel
-  , FontList
-  , newFontList
-  , fontFamilies
-  , setUiFontFamily
-  , readDataFile
-  , FileDialogState
-  , newFileDialogState
-  , fileDialogSection
-  , debugStats
-  , diagnosticsRows
-  , formatExplainRows
+  ( newSdlPlatform
+  , newSdlDemo
   ) where
 
+import Control.Exception (evaluate)
 import Data.ByteString qualified as BS
 import Data.Foldable (for_)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Demo (DemoState, newDemo)
+import DemoBackend (DemoPlatform (..))
 import NanoUI
 import NanoUI.Backend.Sdl
 import Paths_nano_ui_demo (getDataFileName)
 import Text.Printf (printf)
 
+-- | Build the SDL 'DemoPlatform' adapter.
+newSdlPlatform :: IO DemoPlatform
+newSdlPlatform = do
+  !families <- newFontList
+  dialog <- newFileDialogState
+  pure
+    DemoPlatform
+      { dpBackendLabel = backendLabel
+      , dpFontFamilies = pure families
+      , dpSetUiFontFamily = setUiFontFamily
+      , dpReadDataFile = readDataFile
+      , dpFileDialogSection = fileDialogSection dialog
+      , dpDebugStats = debugStats
+      , dpDiagnosticsRows = diagnosticsRows
+      , dpFormatExplainRows = formatExplainRows
+      }
+
+-- | Create the widget sampler state backed by SDL3.
+newSdlDemo :: IO DemoState
+newSdlDemo = newDemo =<< newSdlPlatform
+
 -- | The backend's name, shown in the sampler's title bar.
 backendLabel :: Text
 backendLabel = "SDL3"
 
--- | The font families installed on this machine, found when the demo
--- starts.
-newtype FontList = FontList [Text]
-
--- | Search the platform's font directories, or Inter alone when none are
--- found.
-newFontList :: IO FontList
+-- | Search the platform's font directories once at startup, forcing the list
+-- so 'dpFontFamilies' hands back the same '[Text]' pointer every frame.
+newFontList :: IO [Text]
 newFontList = do
-  families <- map T.pack <$> listFontFamilies
-  pure (FontList (if null families then ["Inter"] else families))
-
--- | The families found.
-fontFamilies :: FontList -> NanoUI [Text]
-fontFamilies (FontList families) = pure families
+  raw <- listFontFamilies
+  let families = if null raw then ["Inter"] else map T.pack raw
+  _ <- evaluate (foldr seq () families)
+  pure families
 
 
 -- | Use an installed family as the UI font.
