@@ -49,7 +49,7 @@ Call `quit` to close the window after the current frame finishes painting (`runS
 
 Window operations read the active session from `NanoUI`, which is only live on the UI thread during a frame. To update a window from a background thread, write to a `Var` with `writeVarIO`, wake the loop with `askWake`, and let the view apply the setter on the next frame (see [State & `Var`](../state/index.md)).
 
-`askWindow :: NanoUI WindowState` returns the current window metrics captured at the start of the frame: logical size, display scale, focus, maximized/fullscreen flags, and `winCloseRequested`. Calling `askWindow` opts your view into redrawing whenever window metadata changes (focus, moves, maximize toggles). Views that never call `askWindow` skip those redraws completely.
+`askWindow :: NanoUI WindowState` returns the current window metrics captured at the start of the frame: logical size, display scale, position, focus, maximized/fullscreen flags, and `winCloseRequested`. Calling `askWindow` opts your view into redrawing whenever window metadata changes (focus, scale, maximize or fullscreen toggles). Pure position moves update `winPosition` without forcing a repaint, and views that never call `askWindow` skip metadata redraws completely.
 
 ## Confirming before closing
 

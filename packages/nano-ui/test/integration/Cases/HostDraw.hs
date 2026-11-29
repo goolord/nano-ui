@@ -23,6 +23,7 @@ tests =
   , spec "draw-field-font-style" runFieldFontStyleTest
   , spec "draw-external-text" runExternalTextTest
   , spec "draw-external-text-frames" runExternalTextFramesTest
+  , spec "draw-text-font-cache" runTextFontCacheTest
   ]
 
 -- | A font that shapes any text to these glyphs: x, y, w, h and UV corners.
@@ -336,3 +337,33 @@ runExternalTextFramesTest _ failed = do
   case dmg of
     DamageClip d -> assert failed (all (\(_, _, _, _, clip) -> covers (rectInflate 1 d) clip) after)
     DamageFull -> assert failed False
+
+-- | emitDrawOps keeps a 2-slot MRU resolved-font cache shared by
+-- DrawTextStyled and DrawTextAligned, promotes slot 2 on hit, and ignores
+-- decoration when matching cached entries.
+runTextFontCacheTest :: Context -> IORef Int -> IO ()
+runTextFontCacheTest base failed = do
+  resolves <- newIORef (0 :: Int)
+  let fm = monospaceMetrics 12
+      ctx =
+        withFontResolver
+          (withFontMetrics base fm)
+          (\_ _ _ _ -> modifyIORef' resolves (+ 1) >> pure (fm, False))
+          (\_ _ _ _ _ -> pure (12, 12))
+      fA = defaultTextFont {textFontSize = 18}
+      fAUnder = fA {textFontDecoration = DecorationUnderline}
+      fB = fA {textFontWeight = WeightBold}
+      fC = fA {textFontStyle = FontStyleItalic}
+      ui =
+        drawing (fixedWH 200 120) $ \(Rect x y _ _) ->
+          smallArrayFromList
+            [ DrawTextStyled x y fA "" drawingInk
+            , DrawTextStyled x y fA "a" drawingInk
+            , DrawTextStyled x (y + 15) fB "b" drawingInk
+            , DrawTextStyled x (y + 30) fAUnder "c" drawingInk
+            , DrawTextStyled x (y + 45) fC "d" drawingInk
+            , DrawTextAligned x (y + 60) 0 1 1 fA "e" drawingInk
+            , DrawTextStyled x (y + 75) fC "f" drawingInk
+            ]
+  _ <- drawn ctx ui
+  assertEq failed 3 =<< readIORef resolves

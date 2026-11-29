@@ -19,7 +19,7 @@ import Control.Monad (unless, void, when)
 import Data.ByteString.Unsafe qualified as BSU
 import Data.Maybe (isJust)
 import Data.Primitive.ByteArray (ByteArray, copyByteArrayToAddr, sizeofByteArray)
-import Data.Primitive.SmallArray (indexSmallArray, sizeofSmallArray)
+import Data.Primitive.SmallArray (SmallArray, indexSmallArray, newSmallArray, sizeofSmallArray, smallArrayFromList, unsafeFreezeSmallArray, writeSmallArray)
 import Data.Text.Encoding qualified as TE
 import Data.Vector.Unboxed qualified as U
 import Data.Word (Word64, Word8)
@@ -45,6 +45,25 @@ setBatchClip batchPtr scale (Just r) =
   let !(x0, y0, x1, y1) = clipPixelEdges scale r
    in batchSetClip batchPtr 1 (fromIntegral x0) (fromIntegral y0) (fromIntegral (max 1 (x1 - x0))) (fromIntegral (max 1 (y1 - y0)))
 
+-- | Shared null-filled page table for passes without a glyph atlas.
+emptyGlyphPages :: SmallArray (Ptr SDL_Texture)
+emptyGlyphPages = smallArrayFromList (replicate glyphAtlasPages nullPtr)
+
+-- | Flush any dirty glyph atlas pages and snapshot their textures once before
+-- a draw pass begins so SDL_UpdateTexture never mutates OpenGL state mid-pass.
+resolveGlyphPages :: Ptr () -> IO (SmallArray (Ptr SDL_Texture))
+resolveGlyphPages glyphs
+  | glyphs == nullPtr = pure emptyGlyphPages
+  | otherwise = do
+      arr <- newSmallArray glyphAtlasPages nullPtr
+      let go !p
+            | p >= glyphAtlasPages = unsafeFreezeSmallArray arr
+            | otherwise = do
+                tex <- glyphPageTexture glyphs p
+                writeSmallArray arr p tex
+                go (p + 1)
+      go 0
+
 -- | Draw every command in layer order, clipped to its own rect and to
 -- the damage. A full repaint clears the target to 'drawClear' first.
 --
@@ -68,6 +87,8 @@ renderDrawDataPass batch ren scale drawData images glyphs damage =
     let !batchPtr = rbBatch batch
         !vertCount = fromIntegral (drawVertexCount drawData)
         !indexCount = fromIntegral (drawIndexCount drawData)
+    !imgTex <- lookupImage images atlasTextureId
+    !glyphPages <- resolveGlyphPages glyphs
     batchBegin batchPtr (realToFrac scale) indexCount
     mDamage <- case damage of
       DamageFull -> do
@@ -95,7 +116,10 @@ renderDrawDataPass batch ren scale drawData images glyphs damage =
               setBatchClip batchPtr scale (shiftClip (-ox) (-oy) mClip)
               let !texId = cmdTextureId cmd
                   !page = textureGlyphPage texId
-              tex <- if page >= 0 then glyphPageTexture glyphs page else lookupImage images texId
+                  !tex
+                    | page >= 0 = indexSmallArray glyphPages page
+                    | texId == atlasTextureId = imgTex
+                    | otherwise = nullPtr
               if shIdx > 0 && shIdx <= sizeofSmallArray calls
                 then
                   drawShaderCmd

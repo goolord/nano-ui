@@ -198,12 +198,7 @@ typedef struct {
     NuiGLuint gl_quad_vao, gl_quad_vbo;
     NuiGLuint gl_ubo;
     NuiGLuint gl_white_tex;
-    NuiGLuint gl_plain_prog;
-    NuiGLint gl_plain_uViewport;
-    NuiGLint gl_plain_uOrigin;
-    NuiGLint gl_plain_uScale;
-    NuiGLint gl_plain_uFlipY;
-    NuiGLint gl_plain_uInput;
+    NanoUiGlShaderEntry gl_plain;
     const uint8_t *gl_uploaded_verts;
     int gl_uploaded_vert_count;
     const uint8_t *gl_uploaded_indices;
@@ -385,7 +380,7 @@ static const char *nui_gl_plain_frag_src =
     "  fragColor = vColor * texture(uInput, vUV);\n"
     "}\n";
 
-static NuiGLuint nui_gl_compile(NanoUiGlApi *gl, NuiGLenum type, const char *src);
+static int nui_gl_link_program(NanoUiGlApi *gl, const char *frag_src, NanoUiGlShaderEntry *out);
 
 static int nui_gl_make_current(NanoUiBatch *batch)
 {
@@ -400,19 +395,35 @@ static int nui_gl_ensure_init(NanoUiBatch *batch)
     if (batch->gl_checked) {
         return batch->gl_ok;
     }
-    batch->gl_checked = 1;
-    batch->gl_ok = 0;
     if (!batch->renderer) {
+        batch->gl_checked = 1;
         return 0;
     }
     const char *name = SDL_GetRendererName(batch->renderer);
     if (!name || strcmp(name, "opengl") != 0) {
+        batch->gl_checked = 1;
         return 0;
     }
     SDL_FlushRenderer(batch->renderer);
-    batch->gl_win = SDL_GetRenderWindow(batch->renderer);
-    batch->gl_ctx = SDL_GL_GetCurrentContext();
-    if (!batch->gl_ctx || !nui_gl_load(&batch->gl)) {
+    if (!batch->gl_win) {
+        batch->gl_win = SDL_GetRenderWindow(batch->renderer);
+    }
+    if (batch->gl_ctx) {
+        if (!nui_gl_make_current(batch)) {
+            return 0;
+        }
+    } else {
+        /* Only bind the current context when it belongs to this window, so a
+         * multi-window session never attaches another window's GL context. */
+        SDL_GLContext cur = SDL_GL_GetCurrentContext();
+        if (!cur || (batch->gl_win && SDL_GL_GetCurrentWindow() != batch->gl_win)) {
+            return 0;
+        }
+        batch->gl_ctx = cur;
+    }
+    batch->gl_checked = 1;
+    batch->gl_ok = 0;
+    if (!nui_gl_load(&batch->gl)) {
         return 0;
     }
     NanoUiGlApi *gl = &batch->gl;
@@ -463,36 +474,7 @@ static int nui_gl_ensure_init(NanoUiBatch *batch)
     gl->TexImage2D(NUI_GL_TEXTURE_2D, 0, NUI_GL_RGBA8, 1, 1, 0, NUI_GL_RGBA, NUI_GL_UNSIGNED_BYTE, &white);
     gl->BindTexture(NUI_GL_TEXTURE_2D, 0);
 
-    batch->gl_plain_uViewport = -1;
-    batch->gl_plain_uOrigin = -1;
-    batch->gl_plain_uScale = -1;
-    batch->gl_plain_uFlipY = -1;
-    batch->gl_plain_uInput = -1;
-    NuiGLuint plain_vs = nui_gl_compile(gl, NUI_GL_VERTEX_SHADER, nui_gl_vertex_src);
-    NuiGLuint plain_fs = plain_vs ? nui_gl_compile(gl, NUI_GL_FRAGMENT_SHADER, nui_gl_plain_frag_src) : 0;
-    if (plain_vs && plain_fs) {
-        NuiGLuint prog = gl->CreateProgram();
-        gl->AttachShader(prog, plain_vs);
-        gl->AttachShader(prog, plain_fs);
-        gl->BindAttribLocation(prog, 0, "aPos");
-        gl->BindAttribLocation(prog, 1, "aColor");
-        gl->BindAttribLocation(prog, 2, "aUV");
-        gl->LinkProgram(prog);
-        NuiGLint ok = 0;
-        gl->GetProgramiv(prog, NUI_GL_LINK_STATUS, &ok);
-        if (ok) {
-            batch->gl_plain_prog = prog;
-            batch->gl_plain_uViewport = gl->GetUniformLocation(prog, "uViewport");
-            batch->gl_plain_uOrigin = gl->GetUniformLocation(prog, "uOrigin");
-            batch->gl_plain_uScale = gl->GetUniformLocation(prog, "uScale");
-            batch->gl_plain_uFlipY = gl->GetUniformLocation(prog, "uFlipY");
-            batch->gl_plain_uInput = gl->GetUniformLocation(prog, "uInput");
-        } else {
-            gl->DeleteProgram(prog);
-        }
-    }
-    if (plain_vs) gl->DeleteShader(plain_vs);
-    if (plain_fs) gl->DeleteShader(plain_fs);
+    nui_gl_link_program(gl, nui_gl_plain_frag_src, &batch->gl_plain);
 
     SDL_FlushRenderer(batch->renderer);
     batch->gl_ok = 1;
@@ -514,6 +496,55 @@ static NuiGLuint nui_gl_compile(NanoUiGlApi *gl, NuiGLenum type, const char *src
         return 0;
     }
     return sh;
+}
+
+static int nui_gl_link_program(NanoUiGlApi *gl, const char *frag_src, NanoUiGlShaderEntry *out)
+{
+    out->program = 0;
+    out->uViewport = -1;
+    out->uOrigin = -1;
+    out->uScale = -1;
+    out->uFlipY = -1;
+    out->uInput = -1;
+    out->failed = 0;
+
+    NuiGLuint vs = nui_gl_compile(gl, NUI_GL_VERTEX_SHADER, nui_gl_vertex_src);
+    NuiGLuint fs = vs ? nui_gl_compile(gl, NUI_GL_FRAGMENT_SHADER, frag_src) : 0;
+    if (!fs) {
+        if (vs) gl->DeleteShader(vs);
+        out->failed = 1;
+        return 0;
+    }
+    NuiGLuint prog = gl->CreateProgram();
+    gl->AttachShader(prog, vs);
+    gl->AttachShader(prog, fs);
+    gl->BindAttribLocation(prog, 0, "aPos");
+    gl->BindAttribLocation(prog, 1, "aColor");
+    gl->BindAttribLocation(prog, 2, "aUV");
+    gl->LinkProgram(prog);
+    gl->DeleteShader(vs);
+    gl->DeleteShader(fs);
+    NuiGLint ok = 0;
+    gl->GetProgramiv(prog, NUI_GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char log[1024];
+        gl->GetProgramInfoLog(prog, (NuiGLsizei)sizeof(log), NULL, log);
+        fprintf(stderr, "nano-ui-sdl: OpenGL shader link failed: %s\n", log);
+        gl->DeleteProgram(prog);
+        out->failed = 1;
+        return 0;
+    }
+    NuiGLuint blk = gl->GetUniformBlockIndex(prog, "NanoShaderBlock");
+    if (blk != NUI_GL_INVALID_INDEX) {
+        gl->UniformBlockBinding(prog, blk, 0);
+    }
+    out->program = prog;
+    out->uViewport = gl->GetUniformLocation(prog, "uViewport");
+    out->uOrigin = gl->GetUniformLocation(prog, "uOrigin");
+    out->uScale = gl->GetUniformLocation(prog, "uScale");
+    out->uFlipY = gl->GetUniformLocation(prog, "uFlipY");
+    out->uInput = gl->GetUniformLocation(prog, "uInput");
+    return 1;
 }
 
 static NanoUiGlShaderEntry *nui_gl_get_shader(
@@ -553,46 +584,44 @@ static NanoUiGlShaderEntry *nui_gl_get_shader(
     }
     memcpy(src, glsl, (size_t)glsl_len);
     src[glsl_len] = '\0';
-
-    NanoUiGlApi *gl = &batch->gl;
-    NuiGLuint vs = nui_gl_compile(gl, NUI_GL_VERTEX_SHADER, nui_gl_vertex_src);
-    NuiGLuint fs = vs ? nui_gl_compile(gl, NUI_GL_FRAGMENT_SHADER, src) : 0;
+    nui_gl_link_program(&batch->gl, src, entry);
     free(src);
-    if (!fs) {
-        if (vs) gl->DeleteShader(vs);
-        entry->failed = 1;
-        return entry;
-    }
-    NuiGLuint prog = gl->CreateProgram();
-    gl->AttachShader(prog, vs);
-    gl->AttachShader(prog, fs);
-    gl->BindAttribLocation(prog, 0, "aPos");
-    gl->BindAttribLocation(prog, 1, "aColor");
-    gl->BindAttribLocation(prog, 2, "aUV");
-    gl->LinkProgram(prog);
-    gl->DeleteShader(vs);
-    gl->DeleteShader(fs);
-    NuiGLint ok = 0;
-    gl->GetProgramiv(prog, NUI_GL_LINK_STATUS, &ok);
-    if (!ok) {
-        char log[1024];
-        gl->GetProgramInfoLog(prog, (NuiGLsizei)sizeof(log), NULL, log);
-        fprintf(stderr, "nano-ui-sdl: OpenGL shader link failed: %s\n", log);
-        gl->DeleteProgram(prog);
-        entry->failed = 1;
-        return entry;
-    }
-    NuiGLuint blk = gl->GetUniformBlockIndex(prog, "NanoShaderBlock");
-    if (blk != NUI_GL_INVALID_INDEX) {
-        gl->UniformBlockBinding(prog, blk, 0);
-    }
-    entry->program = prog;
-    entry->uViewport = gl->GetUniformLocation(prog, "uViewport");
-    entry->uOrigin = gl->GetUniformLocation(prog, "uOrigin");
-    entry->uScale = gl->GetUniformLocation(prog, "uScale");
-    entry->uFlipY = gl->GetUniformLocation(prog, "uFlipY");
-    entry->uInput = gl->GetUniformLocation(prog, "uInput");
     return entry;
+}
+
+static void nui_gl_apply_scissor(NanoUiGlApi *gl, const NanoUiBatch *batch, int cur_h, int is_target)
+{
+    if (batch->has_clip) {
+        int sw = batch->clip.w > 0 ? batch->clip.w : 0;
+        int sh = batch->clip.h > 0 ? batch->clip.h : 0;
+        int sy = is_target ? batch->clip.y : (cur_h - batch->clip.y - sh);
+        gl->Enable(NUI_GL_SCISSOR_TEST);
+        gl->Scissor(batch->clip.x, sy, sw, sh);
+    } else {
+        gl->Disable(NUI_GL_SCISSOR_TEST);
+    }
+}
+
+static void nui_gl_begin_program(
+    NanoUiBatch *batch, const NanoUiGlShaderEntry *entry,
+    int cur_w, int cur_h, int is_target,
+    float ox, float oy, float scale)
+{
+    NanoUiGlApi *gl = &batch->gl;
+    gl->Viewport(0, 0, cur_w, cur_h);
+    gl->Disable(NUI_GL_DEPTH_TEST);
+    gl->Disable(NUI_GL_CULL_FACE);
+    nui_gl_apply_scissor(gl, batch, cur_h, is_target);
+    gl->BlendFuncSeparate(NUI_GL_SRC_ALPHA, NUI_GL_ONE_MINUS_SRC_ALPHA, NUI_GL_ONE, NUI_GL_ONE_MINUS_SRC_ALPHA);
+    gl->BlendEquation(NUI_GL_FUNC_ADD);
+
+    gl->UseProgram(entry->program);
+    if (entry->uViewport >= 0) gl->Uniform2f(entry->uViewport, (float)cur_w, (float)cur_h);
+    if (entry->uOrigin >= 0) gl->Uniform2f(entry->uOrigin, ox, oy);
+    if (entry->uScale >= 0) gl->Uniform1f(entry->uScale, scale);
+    if (entry->uFlipY >= 0) gl->Uniform1f(entry->uFlipY, is_target ? 1.0f : -1.0f);
+    if (entry->uInput >= 0) gl->Uniform1i(entry->uInput, 0);
+    gl->ActiveTexture(NUI_GL_TEXTURE0);
 }
 
 static void nui_gl_prepare_state(
@@ -603,28 +632,8 @@ static void nui_gl_prepare_state(
     const uint8_t *uniform_bytes, int uniform_len)
 {
     NanoUiGlApi *gl = &batch->gl;
-    gl->Viewport(0, 0, cur_w, cur_h);
-    gl->Disable(NUI_GL_DEPTH_TEST);
-    gl->Disable(NUI_GL_CULL_FACE);
-    if (batch->has_clip) {
-        int sy = is_target ? batch->clip.y : (cur_h - batch->clip.y - batch->clip.h);
-        gl->Enable(NUI_GL_SCISSOR_TEST);
-        gl->Scissor(batch->clip.x, sy, batch->clip.w, batch->clip.h);
-    } else {
-        gl->Disable(NUI_GL_SCISSOR_TEST);
-    }
+    nui_gl_begin_program(batch, entry, cur_w, cur_h, is_target, ox, oy, scale);
     gl->Enable(NUI_GL_BLEND);
-    gl->BlendFuncSeparate(NUI_GL_SRC_ALPHA, NUI_GL_ONE_MINUS_SRC_ALPHA, NUI_GL_ONE, NUI_GL_ONE_MINUS_SRC_ALPHA);
-    gl->BlendEquation(NUI_GL_FUNC_ADD);
-
-    gl->UseProgram(entry->program);
-    if (entry->uViewport >= 0) gl->Uniform2f(entry->uViewport, (float)cur_w, (float)cur_h);
-    if (entry->uOrigin >= 0) gl->Uniform2f(entry->uOrigin, ox, oy);
-    if (entry->uScale >= 0) gl->Uniform1f(entry->uScale, scale);
-    if (entry->uFlipY >= 0) gl->Uniform1f(entry->uFlipY, is_target ? 1.0f : -1.0f);
-    if (entry->uInput >= 0) gl->Uniform1i(entry->uInput, 0);
-
-    gl->ActiveTexture(NUI_GL_TEXTURE0);
     gl->BindTexture(NUI_GL_TEXTURE_2D, gl_tex ? gl_tex : batch->gl_white_tex);
 
     if (uniform_len > 0 && uniform_bytes != NULL) {
@@ -712,14 +721,7 @@ static int nui_gl_plain_texture_id(
 
 static void nui_gl_apply_clip(NanoUiBatch *batch)
 {
-    NanoUiGlApi *gl = &batch->gl;
-    if (batch->has_clip) {
-        int sy = batch->gl_is_target ? batch->clip.y : (batch->gl_cur_h - batch->clip.y - batch->clip.h);
-        gl->Enable(NUI_GL_SCISSOR_TEST);
-        gl->Scissor(batch->clip.x, sy, batch->clip.w, batch->clip.h);
-    } else {
-        gl->Disable(NUI_GL_SCISSOR_TEST);
-    }
+    nui_gl_apply_scissor(&batch->gl, batch, batch->gl_cur_h, batch->gl_is_target);
 }
 
 /* Leave the OpenGL 3.2 plain batch pass and hand GL state back to SDL. */
@@ -752,11 +754,47 @@ static void nui_gl_upload_buffer(
     size_t c = *cap;
     if (c < bytes) {
         if (c < min_cap) c = min_cap;
-        while (c < bytes) c *= 2;
+        while (c < bytes && c <= SIZE_MAX / 2) c *= 2;
+        if (c < bytes) c = bytes;
         *cap = c;
     }
     gl->BufferData(target, (NuiGLsizeiptr)c, NULL, NUI_GL_STREAM_DRAW);
     gl->BufferSubData(target, 0, (NuiGLsizeiptr)bytes, data);
+}
+
+/* Upload pass vertices and indices into the pooled VBO/EBO at most once per
+ * pass, returning the byte offset inside the EBO for [index_start, +index_n).
+ * Caller must have batch->gl_vao bound. */
+static const void *nui_gl_upload_geometry(
+    NanoUiBatch *batch,
+    const uint8_t *verts, int vert_count,
+    const uint8_t *indices, int index_start, int index_n)
+{
+    NanoUiGlApi *gl = &batch->gl;
+    if (batch->gl_uploaded_verts != verts || batch->gl_uploaded_vert_count != vert_count) {
+        nui_gl_upload_buffer(gl, NUI_GL_ARRAY_BUFFER, batch->gl_vbo,
+                             &batch->gl_vbo_cap, 65536,
+                             verts, (size_t)vert_count * sizeof(SDL_Vertex));
+        batch->gl_uploaded_verts = verts;
+        batch->gl_uploaded_vert_count = vert_count;
+    }
+    if (batch->index_total > 0 && index_start >= 0 && index_n <= batch->index_total - index_start) {
+        if (batch->gl_uploaded_indices != indices || batch->gl_uploaded_index_count != batch->index_total) {
+            nui_gl_upload_buffer(gl, NUI_GL_ELEMENT_ARRAY_BUFFER, batch->gl_ebo,
+                                 &batch->gl_ebo_cap, 32768,
+                                 indices, (size_t)batch->index_total * sizeof(int));
+            batch->gl_uploaded_indices = indices;
+            batch->gl_uploaded_index_count = batch->index_total;
+        }
+        return (const void *)((size_t)index_start * sizeof(int));
+    }
+    nui_gl_upload_buffer(gl, NUI_GL_ELEMENT_ARRAY_BUFFER, batch->gl_ebo,
+                         &batch->gl_ebo_cap, 32768,
+                         (const int *)indices + index_start,
+                         (size_t)index_n * sizeof(int));
+    batch->gl_uploaded_indices = NULL;
+    batch->gl_uploaded_index_count = 0;
+    return (const void *)0;
 }
 
 /* Draw the pending plain batch through OpenGL 3.2 VAO/VBO/EBO so SDL's OpenGL
@@ -764,7 +802,7 @@ static void nui_gl_upload_buffer(
  * frame. Returns 1 when drawn, or 0 to fall back to SDL_RenderGeometryRaw. */
 static int nui_gl_draw_plain_batch(NanoUiBatch *batch)
 {
-    if (!nui_gl_ensure_init(batch) || !batch->gl_plain_prog) {
+    if (!nui_gl_ensure_init(batch) || !batch->gl_plain.program) {
         return 0;
     }
     NuiGLuint gl_tex = 0;
@@ -787,19 +825,8 @@ static int nui_gl_draw_plain_batch(NanoUiBatch *batch)
         batch->gl_cur_w = cur_w;
         batch->gl_cur_h = cur_h;
         batch->gl_is_target = is_target;
-        gl->Viewport(0, 0, cur_w, cur_h);
-        gl->Disable(NUI_GL_DEPTH_TEST);
-        gl->Disable(NUI_GL_CULL_FACE);
-        gl->BlendFuncSeparate(NUI_GL_SRC_ALPHA, NUI_GL_ONE_MINUS_SRC_ALPHA, NUI_GL_ONE, NUI_GL_ONE_MINUS_SRC_ALPHA);
-        gl->BlendEquation(NUI_GL_FUNC_ADD);
-        nui_gl_apply_clip(batch);
-        gl->UseProgram(batch->gl_plain_prog);
-        if (batch->gl_plain_uViewport >= 0) gl->Uniform2f(batch->gl_plain_uViewport, (float)cur_w, (float)cur_h);
-        if (batch->gl_plain_uOrigin >= 0) gl->Uniform2f(batch->gl_plain_uOrigin, batch->origin_x, batch->origin_y);
-        if (batch->gl_plain_uScale >= 0) gl->Uniform1f(batch->gl_plain_uScale, batch->scale);
-        if (batch->gl_plain_uFlipY >= 0) gl->Uniform1f(batch->gl_plain_uFlipY, is_target ? 1.0f : -1.0f);
-        if (batch->gl_plain_uInput >= 0) gl->Uniform1i(batch->gl_plain_uInput, 0);
-        gl->ActiveTexture(NUI_GL_TEXTURE0);
+        nui_gl_begin_program(batch, &batch->gl_plain, cur_w, cur_h, is_target,
+                             batch->origin_x, batch->origin_y, batch->scale);
         gl->BindVertexArray(batch->gl_vao);
         batch->gl_blend_enabled = -1;
         batch->gl_bound_tex = 0;
@@ -813,31 +840,9 @@ static int nui_gl_draw_plain_batch(NanoUiBatch *batch)
         }
         batch->gl_blend_enabled = want_blend;
     }
-    if (batch->gl_uploaded_verts != batch->verts || batch->gl_uploaded_vert_count != batch->vert_count) {
-        nui_gl_upload_buffer(gl, NUI_GL_ARRAY_BUFFER, batch->gl_vbo,
-                             &batch->gl_vbo_cap, 65536,
-                             batch->verts, (size_t)batch->vert_count * sizeof(SDL_Vertex));
-        batch->gl_uploaded_verts = batch->verts;
-        batch->gl_uploaded_vert_count = batch->vert_count;
-    }
-    const void *index_offset = (const void *)0;
-    if (batch->index_total > 0 && batch->pending_start + batch->pending_n <= batch->index_total) {
-        if (batch->gl_uploaded_indices != batch->indices || batch->gl_uploaded_index_count != batch->index_total) {
-            nui_gl_upload_buffer(gl, NUI_GL_ELEMENT_ARRAY_BUFFER, batch->gl_ebo,
-                                 &batch->gl_ebo_cap, 32768,
-                                 batch->indices, (size_t)batch->index_total * sizeof(int));
-            batch->gl_uploaded_indices = batch->indices;
-            batch->gl_uploaded_index_count = batch->index_total;
-        }
-        index_offset = (const void *)((size_t)batch->pending_start * sizeof(int));
-    } else {
-        nui_gl_upload_buffer(gl, NUI_GL_ELEMENT_ARRAY_BUFFER, batch->gl_ebo,
-                             &batch->gl_ebo_cap, 32768,
-                             (const int *)batch->indices + batch->pending_start,
-                             (size_t)batch->pending_n * sizeof(int));
-        batch->gl_uploaded_indices = NULL;
-        batch->gl_uploaded_index_count = 0;
-    }
+    const void *index_offset = nui_gl_upload_geometry(
+        batch, batch->verts, batch->vert_count,
+        batch->indices, batch->pending_start, batch->pending_n);
     if (gl_tex != batch->gl_bound_tex) {
         gl->BindTexture(NUI_GL_TEXTURE_2D, gl_tex);
         batch->gl_bound_tex = gl_tex;
@@ -857,6 +862,13 @@ NanoUiBatch *nano_ui_batch_create(SDL_Renderer *renderer)
     }
     batch->renderer = renderer;
     batch->scale = 1.f;
+    const char *rname = SDL_GetRendererName(renderer);
+    if (rname && strcmp(rname, "opengl") == 0) {
+        batch->gl_win = SDL_GetRenderWindow(renderer);
+        if (batch->gl_win && SDL_GL_GetCurrentWindow() == batch->gl_win) {
+            batch->gl_ctx = SDL_GL_GetCurrentContext();
+        }
+    }
 #if SDL_VERSION_ATLEAST(3, 4, 0)
     /* Every UV the batches submit lies in [0, 1]. Left on AUTO, SDL scans all
      * of a call's vertices on every textured call to choose between clamp
@@ -1046,8 +1058,9 @@ void nano_ui_batch_end(NanoUiBatch *batch)
     }
     nano_ui_batch_flush(batch);
     batch->has_clip = 0;
-    nui_gl_end_plain_pass(batch);
-    if (batch->renderer) {
+    if (batch->gl_pass_active) {
+        nui_gl_end_plain_pass(batch);
+    } else if (batch->renderer) {
         SDL_SetRenderClipRect(batch->renderer, NULL);
     }
 }
@@ -1239,7 +1252,7 @@ void nano_ui_batch_destroy(NanoUiBatch *batch)
                 }
                 free(batch->gl_shaders);
             }
-            if (batch->gl_plain_prog) gl->DeleteProgram(batch->gl_plain_prog);
+            if (batch->gl_plain.program) gl->DeleteProgram(batch->gl_plain.program);
             if (batch->gl_white_tex) gl->DeleteTextures(1, &batch->gl_white_tex);
             if (batch->gl_ubo) gl->DeleteBuffers(1, &batch->gl_ubo);
             if (batch->gl_quad_vbo) gl->DeleteBuffers(1, &batch->gl_quad_vbo);
@@ -1531,23 +1544,12 @@ int nano_ui_batch_draw_shader(
         }
         NanoUiGlApi *gl = &batch->gl;
         gl->BindVertexArray(batch->gl_vao);
-        if (batch->gl_uploaded_verts != verts || batch->gl_uploaded_vert_count != vert_count) {
-            nui_gl_upload_buffer(gl, NUI_GL_ARRAY_BUFFER, batch->gl_vbo,
-                                 &batch->gl_vbo_cap, 65536,
-                                 verts, (size_t)vert_count * sizeof(SDL_Vertex));
-            batch->gl_uploaded_verts = verts;
-            batch->gl_uploaded_vert_count = vert_count;
-        }
-        nui_gl_upload_buffer(gl, NUI_GL_ELEMENT_ARRAY_BUFFER, batch->gl_ebo,
-                             &batch->gl_ebo_cap, 32768,
-                             (const int *)indices + index_start,
-                             (size_t)index_n * sizeof(int));
-        batch->gl_uploaded_indices = NULL;
-        batch->gl_uploaded_index_count = 0;
+        const void *index_offset = nui_gl_upload_geometry(
+            batch, verts, vert_count, indices, index_start, index_n);
         nui_gl_prepare_state(batch, entry, cur_w, cur_h, is_target,
                              batch->origin_x, batch->origin_y, batch->scale,
                              nui_gl_texture_id(texture), uniform_bytes, uniform_len);
-        gl->DrawElements(NUI_GL_TRIANGLES, (NuiGLsizei)index_n, NUI_GL_UNSIGNED_INT, (const void *)0);
+        gl->DrawElements(NUI_GL_TRIANGLES, (NuiGLsizei)index_n, NUI_GL_UNSIGNED_INT, index_offset);
         nui_gl_restore_state(batch);
         return 1;
     }
@@ -1579,6 +1581,10 @@ int nano_ui_batch_acquire_target(
         }
     }
     if (best < 0) {
+        /* SDL_CreateTexture mutates OpenGL texture/FBO state on the "opengl"
+         * renderer; flush any queued geometry and leave the plain pass first. */
+        nano_ui_batch_flush(batch);
+        nui_gl_end_plain_pass(batch);
         if (batch->target_count == batch->target_cap) {
             int new_cap = batch->target_cap > 0 ? batch->target_cap * 2 : 8;
             NanoUiTargetSlot *grown = (NanoUiTargetSlot *)realloc(

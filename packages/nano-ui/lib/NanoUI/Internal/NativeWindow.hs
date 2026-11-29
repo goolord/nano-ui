@@ -231,8 +231,8 @@ closeWindowSlot slot = mask $ \_ -> do
 
 -- | Report the window's state once a frame, before the view runs. The
 -- 'winSize' and 'winCloseRequested' passed in are ignored; they come from
--- the frame input and the session loop. A change triggers a frame if a view
--- reads the state.
+-- the frame input and the session loop. A change other than a position-only
+-- move triggers a frame if a view reads the state.
 reportWindowState :: Context -> WindowState -> IO ()
 reportWindowState ctx st =
   withHost ctx $ \nw -> do

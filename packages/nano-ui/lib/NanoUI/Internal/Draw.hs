@@ -185,7 +185,7 @@ firstGlyphReaching quads !px !thr !lo0 !hi0 = go lo0 hi0
     go !lo !hi
       | lo >= hi = lo
       | otherwise =
-          let !mid = (lo + hi) `div` 2
+          let !mid = (lo + hi) `quot` 2
            in if px + indexPrimArray quads (mid * 8) < thr
                 then go (mid + 1) hi
                 else go lo mid
@@ -245,7 +245,7 @@ drawShapedPages da quads !slant !px !py !left !right !baselineY !r !g !b !a !end
 -- start a new draw command on that page's texture.
 pushShapedQuads :: DrawArena -> FontMetrics -> Float -> Float -> Float -> ShapedGlyphs -> Color -> IO ()
 pushShapedQuads da fm !slant !px !py (ShapedGlyphs quads) !col = do
-  let !count = sizeofPrimArray quads `div` 8
+  let !count = sizeofPrimArray quads `quot` 8
   when (count > 0) $ do
     (!left, !right, !slack) <- glyphClipBounds da fm slant
     let -- Every glyph before @start@ ends left of the clip, and every glyph
@@ -356,24 +356,28 @@ pushGlyphQuads da fm slant px py txt col = do
       !k <- walk 0 px True ' ' 0
       commit (k * 4) (k * 6)
 
+-- | Run @emitAt@ at each horizontal pen offset needed to synthesize @weight@
+-- with step @bOff@. Inlined so GHC fuses @emitAt@ with zero list allocation.
+{-# INLINE emitWeightPasses #-}
+emitWeightPasses :: FontWeight -> Float -> (Float -> IO ()) -> IO ()
+emitWeightPasses weight !bOff emitAt = case weight of
+  WeightNormal -> emitAt 0
+  WeightLight -> emitAt 0
+  WeightMedium -> emitAt 0 >> emitAt (0.5 * bOff)
+  WeightSemiBold -> emitAt 0 >> emitAt (0.75 * bOff)
+  WeightBold -> emitAt 0 >> emitAt bOff
+  WeightExtraBold -> emitAt 0 >> emitAt bOff >> emitAt (1.5 * bOff)
+  WeightBlack -> emitAt 0 >> emitAt bOff >> emitAt (1.5 * bOff) >> emitAt (2 * bOff)
+
 -- | Emit pre-shaped glyph quads with synthetic weight and slant (no decoration).
 {-# INLINE pushShapedStyledQuads #-}
 pushShapedStyledQuads :: DrawArena -> FontMetrics -> FontWeight -> FontStyle -> Float -> Float -> ShapedGlyphs -> Color -> IO ()
-pushShapedStyledQuads da fm weight fstyle x y glyphs col = do
+pushShapedStyledQuads da fm weight fstyle x y glyphs col =
   let !px = onGrid (fmSnapScale fm) x
       !py = onGrid (fmSnapScale fm) y
-      !lh = fmLineHeight fm
-      !bOff = max 1.0 (0.05 * lh)
+      !bOff = max 1.0 (0.05 * fmLineHeight fm)
       !slant = if fstyle == FontStyleNormal then 0 else 0.18
-      emitAt !dx = pushShapedQuads da fm slant (px + dx) py glyphs col
-  case weight of
-    WeightNormal -> emitAt 0
-    WeightLight -> emitAt 0
-    WeightMedium -> emitAt 0 >> emitAt (0.5 * bOff)
-    WeightSemiBold -> emitAt 0 >> emitAt (0.75 * bOff)
-    WeightBold -> emitAt 0 >> emitAt bOff
-    WeightExtraBold -> emitAt 0 >> emitAt bOff >> emitAt (1.5 * bOff)
-    WeightBlack -> emitAt 0 >> emitAt bOff >> emitAt (1.5 * bOff) >> emitAt (2 * bOff)
+   in emitWeightPasses weight bOff (\dx -> pushShapedQuads da fm slant (px + dx) py glyphs col)
 
 -- | Synthetic weight, slant and decoration over the plain text path. Upright
 -- normal weight keeps the run path; every other pass walks glyphs.
@@ -387,18 +391,9 @@ pushPreparedTextStyledQuads da fm weight fstyle deco x y txt col
           !lh = fmLineHeight fm
           !bOff = max 1.0 (0.05 * lh)
           !slant = if fstyle == FontStyleNormal then 0 else 0.18
-      shaped <- drawShaped fm txt
-      let emitAt !dx = case shaped of
-            Just glyphs -> pushShapedQuads da fm slant (px + dx) py glyphs col
-            Nothing -> pushGlyphQuads da fm slant (px + dx) py txt col
-      case weight of
-        WeightNormal -> emitAt 0
-        WeightLight -> emitAt 0
-        WeightMedium -> emitAt 0 >> emitAt (0.5 * bOff)
-        WeightSemiBold -> emitAt 0 >> emitAt (0.75 * bOff)
-        WeightBold -> emitAt 0 >> emitAt bOff
-        WeightExtraBold -> emitAt 0 >> emitAt bOff >> emitAt (1.5 * bOff)
-        WeightBlack -> emitAt 0 >> emitAt bOff >> emitAt (1.5 * bOff) >> emitAt (2 * bOff)
+      drawShaped fm txt >>= \case
+        Just glyphs -> emitWeightPasses weight bOff (\dx -> pushShapedQuads da fm slant (px + dx) py glyphs col)
+        Nothing -> emitWeightPasses weight bOff (\dx -> pushGlyphQuads da fm slant (px + dx) py txt col)
       when (deco /= DecorationNone) $ do
         let !textW = lineWidth fm txt
             !(thick, underOff, strikeOff) = textDecorationMetrics lh (fmAscent fm)
@@ -409,6 +404,17 @@ pushPreparedTextStyledQuads da fm weight fstyle deco x y txt col
           DecorationStrikethrough -> strike
           DecorationUnderlineStrike -> underline >> strike
           DecorationNone -> pure ()
+
+-- | Whether two 'TextFont' values resolve to the same font metrics (ignoring
+-- 'textFontDecoration', which is painted as strokes rather than resolved).
+{-# INLINE sameResolvedFont #-}
+sameResolvedFont :: TextFont -> TextFont -> Bool
+sameResolvedFont a b =
+  textFontSize a == textFontSize b
+    && textFontVariant a == textFontVariant b
+    && textFontWeight a == textFontWeight b
+    && textFontStyle a == textFontStyle b
+    && textFontTabular a == textFontTabular b
 
 -- | Emit ops with @fm@ as the default font, at @size@. @resolve@ gives the
 -- font for styled text and whether it renders weight and slant natively.
@@ -436,7 +442,7 @@ emitDrawOps da fm size resolve imageUv ops = do
         !ch <- readPrimArray (daCurrentClip da) 3
         let !lh = fmLineHeight lineFm
             !slack = glyphSlackLines * lh
-        pure $! not (top + lh + slack < cy || top - slack > cy + ch)
+        pure $! ch > 0 && not (top + lh + slack < cy || top - slack > cy + ch)
 
       {-# INLINE emitStyled #-}
       emitStyled styledFm native font !x !y t c = do
@@ -456,30 +462,49 @@ emitDrawOps da fm size resolve imageUv ops = do
               then pushTextSpan da (Rect x y (lineWidth prepared t) (fmLineHeight prepared)) t c
               else pushPreparedTextStyledQuads da prepared weight fstyle deco x y t c
 
+      {-# INLINE emitAligned #-}
+      emitAligned styledFm native font !x !y !ax !ay t c = do
+        let !top = textBoxTop styledFm y ay
+        vis <- inVerticalClip styledFm top
+        when vis $
+          if not external && ax <= 0
+            then emitStyled styledFm native font x top t c
+            else do
+              prepared <- prepareFontMetrics styledFm t
+              let !box@(Rect px py _ _) = drawTextBox prepared x y ax ay t
+              if external
+                then pushTextSpan da box t c
+                else
+                  let !weight = if native then WeightNormal else textFontWeight font
+                      !fstyle = if native then FontStyleNormal else textFontStyle font
+                   in pushPreparedTextStyledQuads da prepared weight fstyle (textFontDecoration font) px py t c
+
       -- 2-slot MRU cache of resolved TextFonts (covers normal/bold alternation
       -- in syntax-highlighted text with zero per-op resolver allocation).
+      -- Hitting slot 2 promotes it to slot 1 so a third font evicts the older
+      -- entry rather than the active one.
+      {-# INLINE withResolved #-}
+      withResolved font !has1 !f1 !fm1 !nat1 !has2 !f2 !fm2 !nat2 k
+        | has1 && sameResolvedFont font f1 =
+            k fm1 nat1 has1 f1 fm1 nat1 has2 f2 fm2 nat2
+        | has2 && sameResolvedFont font f2 =
+            k fm2 nat2 True f2 fm2 nat2 has1 f1 fm1 nat1
+        | otherwise = do
+            (!styledFm, !native) <- resolve font
+            k styledFm native True font styledFm native has1 f1 fm1 nat1
+
       -- Clips saved by open 'PushClip's are kept innermost first.
       go !i saved !has1 !f1 !fm1 !nat1 !has2 !f2 !fm2 !nat2
         | i >= n = unless (null saved) (setClip da (last saved))
         | otherwise = case indexSmallArray ops i of
-            DrawTextStyled x y font t c ->
-              if T.null t
-                then go (i + 1) saved has1 f1 fm1 nat1 has2 f2 fm2 nat2
-                else if has1 && font == f1
-                  then do
-                    vis <- inVerticalClip fm1 y
-                    when vis $ emitStyled fm1 nat1 font x y t c
-                    go (i + 1) saved has1 f1 fm1 nat1 has2 f2 fm2 nat2
-                  else if has2 && font == f2
-                    then do
-                      vis <- inVerticalClip fm2 y
-                      when vis $ emitStyled fm2 nat2 font x y t c
-                      go (i + 1) saved has1 f1 fm1 nat1 has2 f2 fm2 nat2
-                    else do
-                      (!styledFm, !native) <- resolve font
+            DrawTextStyled x y font t c
+              | T.null t -> go (i + 1) saved has1 f1 fm1 nat1 has2 f2 fm2 nat2
+              | otherwise ->
+                  withResolved font has1 f1 fm1 nat1 has2 f2 fm2 nat2 $
+                    \styledFm native h1 k1 m1 n1 h2 k2 m2 n2 -> do
                       vis <- inVerticalClip styledFm y
                       when vis $ emitStyled styledFm native font x y t c
-                      go (i + 1) saved True font styledFm native has1 f1 fm1 nat1
+                      go (i + 1) saved h1 k1 m1 n1 h2 k2 m2 n2
             PushClip r -> do
               prev <- currentClip da
               setClip da (fromMaybe (Rect 0 0 0 0) (rectIntersect prev r))
@@ -488,57 +513,28 @@ emitDrawOps da fm size resolve imageUv ops = do
               prev : rest -> setClip da prev >> go (i + 1) rest has1 f1 fm1 nat1 has2 f2 fm2 nat2
               [] -> go (i + 1) [] has1 f1 fm1 nat1 has2 f2 fm2 nat2
             DrawText x y ax ay t c -> do
-              unless (T.null t) $ do
-                vis <- inVerticalClip fm (textBoxTop fm y ay)
-                when vis $ do
-                  prepared <- prepareFontMetrics fm t
-                  if external
-                    then pushTextSpan da (drawTextBox prepared x y ax ay t) t c
-                    else
-                      let Rect px py _ _ = drawTextBox prepared x y ax ay t
-                       in pushPreparedTextQuads da prepared px py t c
+              unless (T.null t) $
+                emitAligned fm False defaultTextFont x y ax ay t c
               go (i + 1) saved has1 f1 fm1 nat1 has2 f2 fm2 nat2
-            DrawTextAligned x y ax ay k font t c -> do
-              if T.null t
-                then go (i + 1) saved has1 f1 fm1 nat1 has2 f2 fm2 nat2
-                else do
+            DrawTextAligned x y ax ay k font t c
+              | T.null t -> go (i + 1) saved has1 f1 fm1 nat1 has2 f2 fm2 nat2
+              | otherwise ->
                   let font'
                         | k == 1 = font
                         | otherwise =
                             let resolved = resolveFontSize size (textFontSize font)
                                 baseSz = if resolved > 0 then resolved else size
                              in font {textFontSize = k * baseSz}
-                  if has1 && font' == f1
-                    then do
-                      vis <- inVerticalClip fm1 (textBoxTop fm1 y ay)
-                      when vis $ do
-                        prepared <- prepareFontMetrics fm1 t
-                        let Rect px py _ _ = drawTextBox prepared x y ax ay t
-                        pushPreparedAligned prepared nat1 font' px py t c
-                      go (i + 1) saved has1 f1 fm1 nat1 has2 f2 fm2 nat2
-                    else do
-                      (!styledFm, !native) <- resolve font'
-                      vis <- inVerticalClip styledFm (textBoxTop styledFm y ay)
-                      when vis $ do
-                        prepared <- prepareFontMetrics styledFm t
-                        let Rect px py _ _ = drawTextBox prepared x y ax ay t
-                        pushPreparedAligned prepared native font' px py t c
-                      go (i + 1) saved True font' styledFm native has1 f1 fm1 nat1
+                   in withResolved font' has1 f1 fm1 nat1 has2 f2 fm2 nat2 $
+                        \styledFm native h1 k1 m1 n1 h2 k2 m2 n2 -> do
+                          emitAligned styledFm native font' x y ax ay t c
+                          go (i + 1) saved h1 k1 m1 n1 h2 k2 m2 n2
             op@DrawImage {} -> do
               pushImageOp da imageUv op
               go (i + 1) saved has1 f1 fm1 nat1 has2 f2 fm2 nat2
             op -> do
               pushShapeOp da op
               go (i + 1) saved has1 f1 fm1 nat1 has2 f2 fm2 nat2
-
-      {-# INLINE pushPreparedAligned #-}
-      pushPreparedAligned prepared native font x y t c =
-        if external
-          then pushTextSpan da (Rect x y (lineWidth prepared t) (fmLineHeight prepared)) t c
-          else
-            let weight = if native then WeightNormal else textFontWeight font
-                fstyle = if native then FontStyleNormal else textFontStyle font
-             in pushPreparedTextStyledQuads da prepared weight fstyle (textFontDecoration font) x y t c
   go 0 [] False defaultTextFont fm False False defaultTextFont fm False
 
 -- | Record drawing text as a host span with its line box: under external

@@ -23,9 +23,9 @@ import GHC.Clock (getMonotonicTimeNSec)
 import GHC.Conc (getAllocationCounter)
 import Input (inputChecks, queueChecks)
 import NanoUI
-  ( Color, ImageId (..), Rect (..), ShaderCapabilities (..), ShaderConfig (..), V2 (..), box, canvas, colorA, colorBlack
+  ( Color, ImageId (..), Rect (..), ShaderCapabilities (..), ShaderConfig (..), V2 (..), box, canvas, clipBox, colorA, colorBlack
   , colorB, colorG, colorR, colorRGBA, colorWhite, column, columnWith, defaultLightTheme, defaultShaderConfig
-  , defaultTheme, drawStrokePathWith, fixedWH, lightDark, padAll, pageColor, respRect
+  , defaultTheme, drawStrokePathWith, fixedWH, gap, lightDark, padAll, pageColor, respRect
   , shaderBox, shaderConfigured, tight, withShader
   )
 import NanoUI.Internal.Shader (CpuFragCtx (..), Shader (..))
@@ -119,10 +119,32 @@ atlasChecks env draw = withGlyphSurface $ \surface ->
     sample "white patch" 0.5 0.5 (255, 0, 0)
     sample "glyph with padded source pitch" 6.5 2.5 (255, 0, 0)
     sample "transparent glyph padding" 8.5 2.5 (0, 0, 0)
-    -- A full page opens the next one rather than failing.
+    -- A full page opens the next one rather than failing. Draw page 0 then the
+    -- still-dirty page 1 in one pass so a mid-pass flush cannot corrupt page 0.
     fill >>= \case
-      Just (1, [x, y, _, _]) ->
-        sampleOn 1 "glyph on the second page" (realToFrac x + 1.5) (realToFrac y + 0.5) (255, 0, 0)
+      Just (1, [x, y, _, _]) -> do
+        let tri x0 y0 u v =
+              [ (x0, y0, u, v), (x0 + 30, y0, u, v), (x0, y0 + 30, u, v) ]
+            pts =
+              tri 60 10 (0.5 / 2048) (0.5 / 2048)
+                ++ tri 10 10 (102.5 / 2048) (2.5 / 2048)
+                ++ tri 110 10 ((realToFrac x + 1.5) / 2048) ((realToFrac y + 0.5) / 2048)
+            n = length pts
+        vertices <- mallocForeignPtrBytes (32 * n)
+        indices <- mallocForeignPtrBytes (4 * n)
+        withForeignPtr vertices $ \p ->
+          pokeArray (castPtr p) [CFloat v | (px, py, u, v') <- pts, v <- [px, py, 1, 0, 0, 1, u, v']]
+        withForeignPtr indices $ \p -> pokeArray (castPtr p) [0 .. fromIntegral n - 1 :: CInt]
+        let cmds =
+              U.fromList
+                [ DrawCmd 50 0 50 50 (glyphPageTextureId 0) 0 3 LayerContent 0
+                , DrawCmd 0 0 50 50 (glyphPageTextureId 0) 3 3 LayerContent 0
+                , DrawCmd 100 0 50 50 (glyphPageTextureId 1) 6 3 LayerContent 0
+                ]
+            multi = DrawData vertices n indices n cmds (primArrayFromList [0, 0, 3, 3, 3]) colorBlack emptyShaderCalls emptyUniformBytes emptyEffectSpans
+        draw atlas multi
+        expectPixel env "page 0 before dirty page 1 in same pass" (255, 0, 0)
+        pixel env 120 20 >>= \actual -> unless (actual == (255, 0, 0)) (fail ("dirty page 1 in same pass: " ++ show actual))
       next -> fail ("a full page did not open another: " ++ show next)
     resetAtlas atlas
     sample "white patch after reset" 0.5 0.5 (255, 0, 0)
@@ -457,6 +479,28 @@ shaderChecks env ctx draw = do
         unless (near3 nestPx halfGray) $
           fail ("Tier 2 nested groupOpacity(grayscale) mismatch: gpu=" ++ show nestPx ++ " expected~" ++ show (colorR halfGray `div` 2))
 
+        -- 6. Plain batches before/after fresh offscreen target allocation and
+        -- Tier 1 shader draw share one pass without clobbering GL state or EBO.
+        -- The clipped first box flushes and activates the GL plain pass before
+        -- the second box is queued and before withShader allocates a new target.
+        let redCol = colorRGBA 220 30 30 255
+            blueCol = colorRGBA 30 60 220 255
+            greenCol = colorRGBA 30 200 60 255
+        (_, ddMixed) <- warmupDraw ctx (withInput 800 600) $
+          columnWith (tight . gap 0) $ do
+            clipBox (fixedWH 80 40) (box (fixedWH 80 40) redCol)
+            box (fixedWH 80 40) blueCol
+            withShader grayscale 1.0 (box (fixedWH 140 140) srcCol)
+            shaderBox (fixedWH 80 40) meshGradient4 mgParams
+            box (fixedWH 80 40) greenCol
+        draw ddMixed
+        preRed <- pixel env 40 20
+        preBlue <- pixel env 40 60
+        midGray <- pixel env 70 150
+        postGreen <- pixel env 40 280
+        unless (near3 preRed redCol && near3 preBlue blueCol && near3 midGray grayCpu && near3 postGreen greenCol) $
+          fail ("Mixed plain + fresh Tier 2 target + Tier 1 shader mismatch: " ++ show (preRed, preBlue, midGray, postGreen))
+
       putStrLn ("  (verified live GPU Tier 1 + Tier 2 shaders on SDL renderer: " ++ show (sdlRendererName env) ++ ")")
 
 main :: IO ()
@@ -490,7 +534,9 @@ main = do
               hFlush stdout
               throwIO e
       case args of
-        ["--gpu-shaders"] ->
+        ["--gpu-shaders"] -> do
+          step "glyph upload, padding and reset readback" $
+            atlasChecks env (\glyphs dd -> drawWithGlyph glyphs dd DamageFull)
           step "surface shader GPU/fallback readback" (shaderChecks env ctx (`draw` DamageFull))
         ["--atlas-bench"] -> atlasBench env
         ["--bench"] -> do
