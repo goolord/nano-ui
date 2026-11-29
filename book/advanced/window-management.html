@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "coal";
             const default_dark_theme = "coal";
-            window.path_to_searchindex_js = "../searchindex-3d3bc8da.js";
+            window.path_to_searchindex_js = "../searchindex-3066171a.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-aa96699d.js"></script>
@@ -236,7 +236,7 @@ editor docName = column $ do
 <p>Call <code>quit</code> to close the window after the current frame finishes painting (<code>runSdlApp</code> then returns). Inside a secondary <code>nativeWindow</code>, <code>quit</code> closes only that child window.</p>
 <h3 id="reading-window-state-and-updating-from-worker-threads"><a class="header" href="#reading-window-state-and-updating-from-worker-threads">Reading window state and updating from worker threads</a></h3>
 <p>Window operations read the active session from <code>NanoUI</code>, which is only live on the UI thread during a frame. To update a window from a background thread, write to a <code>Var</code> with <code>writeVarIO</code>, wake the loop with <code>askWake</code>, and let the view apply the setter on the next frame (see <a href="../state/index.html">State &amp; <code>Var</code></a>).</p>
-<p><code>askWindow :: NanoUI WindowState</code> returns the current window metrics captured at the start of the frame: logical size, display scale, focus, maximized/fullscreen flags, and <code>winCloseRequested</code>. Calling <code>askWindow</code> opts your view into redrawing whenever window metadata changes (focus, moves, maximize toggles). Views that never call <code>askWindow</code> skip those redraws completely.</p>
+<p><code>askWindow :: NanoUI WindowState</code> returns the current window metrics captured at the start of the frame: logical size, display scale, position, focus, maximized/fullscreen flags, and <code>winCloseRequested</code>. Calling <code>askWindow</code> opts your view into redrawing whenever window metadata changes (focus, scale, maximize or fullscreen toggles). Pure position moves update <code>winPosition</code> without forcing a repaint, and views that never call <code>askWindow</code> skip metadata redraws completely.</p>
 <h2 id="confirming-before-closing"><a class="header" href="#confirming-before-closing">Confirming before closing</a></h2>
 <p>By default, clicking the OS close button ends the session immediately. To show an “unsaved changes” prompt instead, set <code>wsExitOnCloseRequest = False</code>.</p>
 <p>When the user requests a close, the backend keeps the window open, sets <code>winCloseRequested</code> to <code>True</code> for a single frame, and then clears it. Copy that signal into a <code>Var</code> so your confirmation modal stays open across subsequent frames:</p>
