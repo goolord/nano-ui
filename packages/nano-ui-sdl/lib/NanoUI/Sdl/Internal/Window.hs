@@ -55,9 +55,6 @@ import Data.Primitive.SmallArray (SmallArray)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Text.Foreign qualified as TextForeign
-import Data.Word (Word64)
-import Foreign.C.String (CString)
-import Foreign.C.Types (CInt (..))
 import Foreign.Marshal.Utils (fromBool, maybePeek)
 import Foreign.Ptr (Ptr, castPtr)
 import NanoUI (Appearance, ImageId, Input (..), NanoUI, ShaderCapabilities (..), Size (..), Theme, V2 (..), WindowMode (..), WindowSettings (..), defaultWindowSettings, unlessM)
@@ -86,6 +83,7 @@ import NanoUI.Sdl.Internal.Cursor (destroyCursors, initCursors)
 import NanoUI.Sdl.Internal.Font
 import NanoUI.Ttf.Internal.Support (syncSdlFontCache)
 import NanoUI.Sdl.Internal.Font.Search (searchFonts, startFontIndex)
+import NanoUI.Sdl.Internal.Gpu (createWindowAndGpuRenderer, rendererHasGpu, rendererHasShaders)
 import NanoUI.Sdl.Internal.NanoUIFont (NanoUIFont (..))
 import NanoUI.Internal.Debug (newDebugSampler)
 import NanoUI.Sdl.Internal.Image (destroyImageAtlas, newImageAtlas)
@@ -372,16 +370,6 @@ data RenderDriver
   -- ^ An explicit driver name, e.g. @"d3d11"@ or @"opengl"@.
   deriving (Eq, Show)
 
-foreign import ccall safe "nano_ui_create_window_and_gpu_renderer"
-  c_createWindowAndGpuRenderer ::
-    CString -> CInt -> CInt -> Word64 -> Ptr (Ptr SDL_Window) -> Ptr (Ptr SDL_Renderer) -> IO CInt
-
-foreign import ccall unsafe "nano_ui_renderer_has_gpu"
-  c_rendererHasGpu :: Ptr SDL_Renderer -> IO CInt
-
-foreign import ccall unsafe "nano_ui_renderer_has_shaders"
-  c_rendererHasShaders :: Ptr SDL_Renderer -> IO CInt
-
 setSdlHint :: BS.ByteString -> BS.ByteString -> IO ()
 setSdlHint name value =
   BS.useAsCString name $ \cname ->
@@ -462,9 +450,8 @@ acquireWindowAndRenderer opts flags =
                     outPair (createWindowAndRendererSafe (PtrConst.unsafeFromPtr titlePtr) rw rh flags)
                   unless ok $ sdlFail "SDL_CreateWindowAndRenderer failed"
                   pure (win, ren)
-              tryGpu = do
-                (ok, win, ren) <- outPair (c_createWindowAndGpuRenderer titlePtr (fromIntegral rw) (fromIntegral rh) (fromIntegral flags))
-                pure (if ok /= 0 then Just (win, ren) else Nothing)
+              tryGpu =
+                createWindowAndGpuRenderer titlePtr rw rh flags
           case envDriver of
             Just "gpu" ->
               tryGpu >>= maybe (sdlFail "SDL 3.4 GPU renderer creation failed") pure
@@ -524,8 +511,8 @@ startSdlWindow opts flags ctx fontSource monoSource first = do
   let
     scale = density * zoom
   liftIO $ setDrawSnapScale ctx scale
-  sdlHasGpu <- liftIO $ (/= 0) <$> c_rendererHasGpu sdlRenderer
-  hasShaders <- liftIO $ (/= 0) <$> c_rendererHasShaders sdlRenderer
+  sdlHasGpu <- liftIO $ rendererHasGpu sdlRenderer
+  hasShaders <- liftIO $ rendererHasShaders sdlRenderer
   liftIO $ setShaderCapabilities ctx (ShaderCapabilities hasShaders hasShaders)
   sdlRefreshPeriod <- liftIO $ refreshPeriodOf sdlWindow
   sdlRefreshPeriodRef <- liftIO $ newIORef sdlRefreshPeriod
