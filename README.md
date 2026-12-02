@@ -1,6 +1,9 @@
-<img src="docs/logo.svg" alt="nano-ui" width="48" height="48">
-
-# nano-ui
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/wordmark-dark.svg">
+    <img src="docs/wordmark-light.svg" alt="nano-ui" width="218" height="48">
+  </picture>
+</h1>
 
 `nano-ui` is an immediate-mode GUI toolkit for Haskell. You describe a window as a single monadic action that runs on every frame, using ordinary functions, `do` blocks, and standard control flow (`if`, `case`, `for_`). Widgets return results directly (for example, `button` returns `Bool`), and mutable state lives in typed `Var` references inside the `NanoUI` monad.
 
