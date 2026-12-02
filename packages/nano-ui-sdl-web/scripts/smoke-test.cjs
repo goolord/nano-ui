@@ -31,6 +31,7 @@ if (!dir || x === undefined || y === undefined) {
 const types = {
   ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript",
   ".wasm": "application/wasm", ".css": "text/css", ".png": "image/png",
+  ".svg": "image/svg+xml",
 };
 
 function serve(root) {

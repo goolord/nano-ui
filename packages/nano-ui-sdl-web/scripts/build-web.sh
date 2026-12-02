@@ -35,7 +35,7 @@ wasm="$(cd "$root" && wasm32-wasi-cabal list-bin --project-file="$project" "$tar
 
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
-cp "$pkg"/web/index.html "$pkg"/web/main.js "$pkg"/web/nano-ui-sdl-web.js "$out"/
+cp "$pkg"/web/index.html "$pkg"/web/favicon.svg "$pkg"/web/main.js "$pkg"/web/nano-ui-sdl-web.js "$out"/
 # The fallback font the default options load, with its licence.
 mkdir -p "$out/fonts"
 cp "$pkg"/web/fonts/*.ttf "$out/fonts/"

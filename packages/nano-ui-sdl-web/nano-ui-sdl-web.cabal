@@ -27,6 +27,7 @@ extra-source-files:
     cbits/*.h
     web/*.js
     web/*.html
+    web/*.svg
     scripts/*.sh
     scripts/*.cjs
     web/fonts/*.ttf
