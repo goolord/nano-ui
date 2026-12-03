@@ -169,6 +169,12 @@
       color-scheme: dark;
     }
 
+    .theme-switching *,
+    .theme-switching *::before,
+    .theme-switching *::after {
+      transition: none !important;
+    }
+
     * { box-sizing: border-box; }
     html {
       -webkit-text-size-adjust: 100%;
@@ -858,6 +864,87 @@
       color: var(--muted);
     }
 
+    /* Showcase Preview Grid */
+    .showcase-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(238px, 1fr));
+      gap: 14px;
+      align-items: stretch;
+    }
+    .app-card {
+      display: flex;
+      flex-direction: column;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      box-shadow: var(--shadow-card);
+      overflow: hidden;
+      transition: border-color 0.15s ease;
+    }
+    .app-card:hover {
+      border-color: var(--border-strong);
+    }
+    .app-shot {
+      display: block;
+      aspect-ratio: 16 / 10;
+      background: #111114;
+      border-bottom: 1px solid var(--separator);
+      overflow: hidden;
+    }
+    .app-shot img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: top left;
+    }
+    .app-meta {
+      padding: 11px 13px 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      flex: 1;
+    }
+    .app-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .app-head h3 {
+      margin: 0;
+      font-family: var(--display);
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+    .app-head h3 a {
+      color: var(--text);
+    }
+    .app-head h3 a:hover {
+      color: var(--link);
+    }
+    .app-ext {
+      display: inline-flex;
+      align-items: center;
+      color: var(--muted);
+      padding: 2px;
+      border-radius: var(--radius-sm);
+    }
+    .app-ext:hover {
+      color: var(--link);
+    }
+    .app-ext svg {
+      width: 13px;
+      height: 13px;
+    }
+    .app-desc {
+      margin: 0;
+      font-size: 13px;
+      line-height: 1.48;
+      color: var(--muted);
+    }
+
     /* Run Locally 2-Column Split */
     .start-grid {
       display: grid;
@@ -986,6 +1073,10 @@
       .spec-grid {
         grid-template-columns: minmax(0, 1fr);
       }
+      .showcase-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+      }
       .spec-item,
       .spec-item:nth-child(3n) {
         border-right: 0;
@@ -1014,27 +1105,38 @@
     }
 
     /* Keep header and stage bar on single rows with zero horizontal overflow on narrow phones. */
+    @media (max-width: 520px) {
+      nav .extra {
+        display: none;
+      }
+    }
+
     @media (max-width: 460px) {
       .wrap {
-        padding: 0 12px;
+        padding: 0 10px;
       }
       .header-inner {
         gap: 4px;
       }
       .brand {
-        gap: 7px;
-        font-size: 15.5px;
+        gap: 5px;
+        font-size: 14px;
       }
-      nav .extra {
-        display: none;
+      .brand svg {
+        width: 20px;
+        height: 20px;
+      }
+      nav {
+        gap: 0;
       }
       nav a {
-        padding: 0 6px;
-        font-size: 13.5px;
+        padding: 0 4.5px;
+        font-size: 12px;
       }
       .theme-btn {
         margin-left: 2px;
-        min-width: 38px;
+        min-width: 34px;
+        min-height: 36px;
         padding: 0;
       }
       .stage-bar {
@@ -1044,6 +1146,10 @@
       .stage-link {
         padding: 0 5px;
         font-size: 12px;
+      }
+      .showcase-grid {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 12px;
       }
     }
 
@@ -1072,6 +1178,7 @@
       <nav aria-label="Site">
         <a href="book/">Book</a>
         <a href="demo/">Sampler</a>
+        <a href="showcase/">Showcase</a>
         <a class="extra" href="https://hackage.haskell.org/package/nano-ui">Hackage</a>
         <a href="https://github.com/goolord/nano-ui">GitHub</a>
       </nav>
@@ -1270,6 +1377,74 @@ when (dragActive drag) (modifyVar angle (+ turned (respRect resp) drag))</code><
       </dl>
     </section>
 
+    <section aria-labelledby="apps-title">
+      <div class="section-row">
+        <h2 id="apps-title">Built with nano-ui</h2>
+        <p class="section-meta"><a href="showcase/">Showcase &rarr;</a></p>
+      </div>
+      <div class="showcase-grid">
+        <article class="app-card">
+          <a class="app-shot" href="showcase/#stronghead" aria-label="View Stronghead in the showcase">
+            <img src="showcase/stronghead.png" width="1875" height="1200" loading="lazy" decoding="async" alt="Stronghead GHC profiler showing an eventlog timeline, GC pauses, heap size, and thread states">
+          </a>
+          <div class="app-meta">
+            <div class="app-head">
+              <h3><a href="showcase/#stronghead">Stronghead</a></h3>
+              <a class="app-ext" href="https://github.com/goolord/stronghead" aria-label="Stronghead on GitHub">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 11 11 5M6 5h5v5"/></svg>
+              </a>
+            </div>
+            <p class="app-desc">GHC profiler and debugger for eventlogs, heap profiles, Core/STG dumps, and GHCi.</p>
+          </div>
+        </article>
+
+        <article class="app-card">
+          <a class="app-shot" href="showcase/#ned" aria-label="View ned in the showcase">
+            <img src="showcase/ned.png" width="2560" height="1440" loading="lazy" decoding="async" alt="ned source code editor with file tree sidebar, tabs, Haskell code, and Vim status bar">
+          </a>
+          <div class="app-meta">
+            <div class="app-head">
+              <h3><a href="showcase/#ned">ned</a></h3>
+              <a class="app-ext" href="https://github.com/goolord/ned" aria-label="ned on GitHub">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 11 11 5M6 5h5v5"/></svg>
+              </a>
+            </div>
+            <p class="app-desc">Small, fast code editor built on <code>nano-rope</code> with Vim keys, LSP, and split panes.</p>
+          </div>
+        </article>
+
+        <article class="app-card">
+          <a class="app-shot" href="showcase/#cabalist" aria-label="View cabalist in the showcase">
+            <img src="showcase/cabalist.png" width="1500" height="1000" loading="lazy" decoding="async" alt="cabalist showing a two-package monorepo release track from Version through Published">
+          </a>
+          <div class="app-meta">
+            <div class="app-head">
+              <h3><a href="showcase/#cabalist">cabalist</a></h3>
+              <a class="app-ext" href="https://github.com/goolord/cabalist" aria-label="cabalist on GitHub">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 11 11 5M6 5h5v5"/></svg>
+              </a>
+            </div>
+            <p class="app-desc">Stepped Hackage release tool for single packages and monorepos, modeled on hkgr.</p>
+          </div>
+        </article>
+
+        <article class="app-card">
+          <a class="app-shot" href="showcase/#winget-gui" aria-label="View winget-gui in the showcase">
+            <img src="showcase/winget-gui.png" width="1560" height="960" loading="lazy" decoding="async" alt="winget-gui listing installed Windows apps sorted by size with inline storage bars">
+          </a>
+          <div class="app-meta">
+            <div class="app-head">
+              <h3><a href="showcase/#winget-gui">winget-gui</a></h3>
+              <a class="app-ext" href="https://github.com/goolord/winget-gui" aria-label="winget-gui on GitHub">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 11 11 5M6 5h5v5"/></svg>
+              </a>
+            </div>
+            <p class="app-desc">Faster replacement for Windows' Installed apps page, with bulk and scripted uninstall.</p>
+          </div>
+        </article>
+      </div>
+    </section>
+
     <section aria-labelledby="start-title">
       <div class="section-row">
         <h2 id="start-title">Run it locally</h2>
@@ -1330,6 +1505,7 @@ cabal run -j1 nano-ui-rgfw-demo</code></pre>
         <a href="book/">Book</a>
         <a href="book/tutorials/index.html">Tutorials</a>
         <a href="demo/">Sampler</a>
+        <a href="showcase/">Showcase</a>
         <a href="https://hackage.haskell.org/package/nano-ui">Hackage</a>
         <a href="https://github.com/goolord/nano-ui">GitHub</a>
       </div>
@@ -1379,8 +1555,11 @@ cabal run -j1 nano-ui-rgfw-demo</code></pre>
 
     const applyThemeUi = (theme, persist) => {
       if (persist) {
+        root.classList.add("theme-switching");
         root.dataset.theme = theme;
         try { localStorage.setItem("nano-ui-theme", theme); } catch (_) {}
+        void root.offsetHeight;
+        requestAnimationFrame(() => root.classList.remove("theme-switching"));
       }
       const next = theme === "dark" ? "light" : "dark";
       themeToggle.setAttribute("aria-label", `Switch to ${next} theme`);

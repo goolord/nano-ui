@@ -25,8 +25,8 @@
       if (!location.pathname.startsWith(root)) return;
       const rest = location.pathname.slice(root.length);
       const first = rest.split("/")[0];
-      // Avoid redirect loops for genuinely missing paths under book/ or demo/.
-      if (rest && first !== "book" && first !== "demo") {
+      // Avoid redirect loops for genuinely missing paths under book/, demo/, or showcase/.
+      if (rest && first !== "book" && first !== "demo" && first !== "showcase") {
         location.replace(root + "book/" + rest + location.search + location.hash);
       }
     })();
@@ -113,6 +113,7 @@
       <a href="/nano-ui/">Home</a>
       <a href="/nano-ui/book/">Book</a>
       <a href="/nano-ui/demo/">Sampler</a>
+      <a href="/nano-ui/showcase/">Showcase</a>
     </nav>
   </main>
 </body>
