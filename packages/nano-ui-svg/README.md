@@ -1,6 +1,6 @@
 # nano-ui-svg
 
-SVG exporter for [nano-ui](https://github.com/goolord/nano-ui). Export either raw `DrawOp` lists (from canvases, custom widgets, and `nano-ui-diagrams` charts) or full rendered frames of any UI view.
+SVG exporter for [nano-ui](https://github.com/goolord/nano-ui). Export raw `DrawOp` lists (from canvases, custom widgets, and `nano-ui-diagrams` charts) or full rendered frames of any UI view.
 
 ## Exporting draw ops
 
@@ -37,11 +37,9 @@ enableSvgExport ctx -- call once before running frames
 svg <- frameToSvg defaultFrameSvgConfig ctx inp drawData
 ```
 
-Normally, widgets paint straight into vertex buffers. Calling `enableSvgExport` tells the paint pass to also record vector shapes and text spans (`frameToSvg` fails on a context where recording was not enabled).
+Normally, widgets paint straight into vertex buffers. Calling `enableSvgExport` tells the paint pass to also record vector shapes and text spans (`frameToSvg` fails if recording was not enabled).
 
-Exported text aligns to the metrics measured during the frame. Headless test contexts (`newPixelContext`) measure text on a 16 px monospace grid; wrap your frames in `withSdl` if you want exact TrueType metrics matching your desktop app.
-
-See `nano-ui-demo-svg` in `nano-ui-demo` for a complete runnable example.
+Exported text aligns to the metrics measured during the frame. Headless contexts (`newPixelContext`) measure text on a 16 px monospace grid; wrap your frames in `withSdl` for TrueType metrics matching desktop builds.
 
 ## Documentation
 

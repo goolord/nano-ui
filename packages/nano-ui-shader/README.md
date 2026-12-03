@@ -31,29 +31,16 @@ Define shaders at top level so compilation happens once; uniform updates pack in
 
 ## Two tiers and pass fusion
 
-- **Tier 1 (`'Surface`):** Single-pass leaf fills drawn directly into the main render target (`meshGradient4`, `radialGlow`, `sdfRoundedBox`, `colorWheelHsv`, `noiseGrain`, `checkerboard`).
-- **Tier 2 (`'ColorEffect`, `'DistortionEffect`, `'LayerEffect`):** Subtree post-processing over pooled offscreen targets that keeps child hit-testing, focus, and scrolling intact (`groupOpacity`, `grayscale`, `tint`, `brightnessContrast`, `colorMatrix`, `vignette`, `scanlines`, `waveDistort`, `rippleDistort`, `pixelate`, `boxBlur`, `gaussianBlur`, `dropShadow`, `outerGlow`, `chromaticAberration`).
+Surface fills (`'Surface`) draw directly into the main render target (`meshGradient4`, `radialGlow`, `sdfRoundedBox`, `colorWheelHsv`, `noiseGrain`, `checkerboard`). Subtree effects (`'ColorEffect`, `'DistortionEffect`, `'LayerEffect`) post-process children over pooled offscreen targets while keeping hit-testing, focus, and scrolling intact (`groupOpacity`, `grayscale`, `tint`, `brightnessContrast`, `colorMatrix`, `vignette`, `scanlines`, `waveDistort`, `rippleDistort`, `pixelate`, `boxBlur`, `gaussianBlur`, `dropShadow`, `outerGlow`, `chromaticAberration`).
 
-Compatible Tier 2 passes fuse into a single GPU program with `composeColor`, `composeDistort`, and `distortThenColor`. Multi-pass chains combine with `chainLayer`.
+Compatible subtree passes fuse into a single GPU program with `composeColor`, `composeDistort`, and `distortThenColor`. Multi-pass chains combine with `chainLayer`.
 
-## EDSL and authoring
+## Authoring and fallback
 
-Enable `DataKinds` and `OverloadedRecordDot` to project uniform record fields (`u.ppColor.rgb`) and vector swizzles (`ctx.uv.yx`). Scalar-vector operators are `(*^)`, `(^*)`, `(/^)`, `(+^)`, and `(-^)`; branchless selection is `selectE`. Use the monadic variants (`surfaceShaderM`, `colorEffectM`, `distortionEffectM`, `layerEffectM`) when a shader needs `bind` sharing or bounded `forRange` loops.
+Enable `DataKinds` and `OverloadedRecordDot` to project uniform fields (`u.ppColor.rgb`) and vector swizzles (`ctx.uv.yx`). Scalar-vector operators are `(*^)`, `(^*)`, `(/^)`, `(+^)`, and `(-^)`; branchless selection is `selectE`. Use `surfaceShaderM`, `colorEffectM`, `distortionEffectM`, or `layerEffectM` when a shader needs `bind` sharing or bounded `forRange` loops. For hand-written backend shader sources without this EDSL, import `NanoUI.Shader.Raw` from `nano-ui`.
 
-For hand-written backend shader sources without this EDSL, import `NanoUI.Shader.Raw` from `nano-ui`.
-
-## Fallback and testing
-
-Query live GPU support inside a view with `askShaderCapabilities`. When GPU shaders are unavailable (for instance under SDL's software renderer), `shaderConfigured` paints `scFallback` and `withShader` renders its children without the effect.
-
-Run the headless test suite to verify algebraic fusion, std140 packing, GLSL/MSL/SPIR-V generation, and CPU reference parity:
-
-```sh
-cabal test nano-ui-shader-test
-```
-
-Run the interactive gallery example with `cabal run nano-ui-example-shaders`.
+Query live GPU support inside a view with `askShaderCapabilities`. When GPU shaders are unavailable (such as under SDL's software renderer), `shaderConfigured` paints `scFallback` and `withShader` renders its children without the effect.
 
 ## Documentation
 
-- [The nano-ui Book: Shaders](https://goolord.github.io/nano-ui/book/advanced/shaders.html): Surface fills, subtree effects, pass fusion, and backend fallback details.
+- [The nano-ui Book: Shaders](https://goolord.github.io/nano-ui/book/advanced/shaders.html): Surface fills, subtree effects, pass fusion, and backend fallback.

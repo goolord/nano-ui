@@ -1,8 +1,8 @@
 # nano-ui-diagrams
 
-Charts and [diagrams](https://diagrams.github.io/) vector graphics for [nano-ui](https://github.com/goolord/nano-ui).
+Charts and [diagrams](https://diagrams.github.io/) vector graphics for [nano-ui](https://github.com/goolord/nano-ui). Backend-agnostic: pair with any `nano-ui` backend to open a window.
 
-`diagram` embeds any `diagrams-lib` `Diagram` inside a `nano-ui` layout, and `NanoUI.Plot` draws line, bar, scatter, area, and step charts with automatic axes, legends, hover inspection, and series decimation for large datasets.
+`NanoUI.Plot` draws line, bar, scatter, area, and step charts with automatic axes, legends, hover inspection, and point decimation for large series. `NanoUI.Diagrams` re-exports `NanoUI.Plot` alongside `diagram`, which embeds any `diagrams-lib` `Diagram` inside a `nano-ui` layout.
 
 ```haskell
 {-# LANGUAGE OverloadedStrings #-}
@@ -28,21 +28,8 @@ view cache = column $ do
     Nothing -> pure ()
 ```
 
-See the Plots tab of `nano-ui-sdl-demo` in `nano-ui-demo` for more chart types and a live diagram example.
-
-## Usage and modules
-
-Target GHC 9.10 through 9.14 with `GHC2024` and `OverloadedStrings`, and add `nano-ui`, `nano-ui-diagrams`, and `text` to `build-depends` (plus `diagrams-lib` if you construct `Diagram` values directly). This package is backend-agnostic; pair it with any `nano-ui` backend to display a window.
-
-- `NanoUI.Plot`: High-level chart constructors, axes, legends, and `plot`.
-- `NanoUI.Diagrams`: Re-exports `NanoUI.Plot` along with the `diagram` widget and theme color helpers.
-- `NanoUI.Plot.Types`: Series types, axis configuration, and `PlotHover` results.
-- `NanoUI.Plot.Scale` and `NanoUI.Plot.Decimate`: Domain calculation, tick generation, and decimation helpers (underlying diagram paths are filled and stroked with `NanoUI.Path`).
-
-Chart points use data-space coordinates, while the layout modifier passed to `plot` sizes the widget in logical pixels. `plotHover` returns `Nothing` when the pointer is outside the plot area or no point matches; use `hoverDataX`/`hoverDataY` for readouts or tooltips. For static charts, define the `Chart` value outside the per-frame view so `PlotCache` can skip rebuilds immediately.
-
-Run `cabal test nano-ui-diagrams-test` to execute diagram conversion, tessellation, and chart tests headlessly (no window required).
+Series points use data-space coordinates while the layout modifier passed to `plot` sizes the widget in logical pixels. Define static `Chart` values outside the per-frame view so `PlotCache` skips rebuilds between frames.
 
 ## Documentation
 
-- [The nano-ui Book](https://goolord.github.io/nano-ui/book/packages/index.html#charts-and-diagrams): Visual examples of every chart series, style, legend, hover readout, and diagram widget.
+- [The nano-ui Book: Charts and Diagrams](https://goolord.github.io/nano-ui/book/packages/index.html#charts-and-diagrams): Chart types, styling, legends, hover readouts, and `diagram` examples.
