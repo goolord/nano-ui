@@ -1,0 +1,1520 @@
+<!doctype html>
+<!--
+  Application showcase for GitHub Pages (served at /nano-ui/showcase/).
+  Horizontal spotlight with auto-advance paired with a compact, scalable card grid.
+  Theme colors, typography, header, and footer match site/index.html and
+  defaultTheme / defaultLightTheme in NanoUI.Internal.Style.Presets.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Showcase: apps built with nano-ui</title>
+  <meta name="description" content="Desktop apps written in Haskell with nano-ui: Stronghead, ned, cabalist, and winget-gui.">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" id="theme-color-meta" content="#131316">
+  <link rel="canonical" href="https://goolord.github.io/nano-ui/showcase/">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Showcase: apps built with nano-ui">
+  <meta property="og:description" content="Desktop apps written in Haskell with nano-ui: Stronghead, ned, cabalist, and winget-gui.">
+  <meta property="og:url" content="https://goolord.github.io/nano-ui/showcase/">
+  <meta property="og:image" content="https://goolord.github.io/nano-ui/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@500;600;700&display=swap">
+  <script>
+    // Apply saved theme before first paint to prevent a flash of the wrong palette.
+    (() => {
+      try {
+        const saved = localStorage.getItem("nano-ui-theme");
+        if (saved === "light" || saved === "dark") {
+          document.documentElement.dataset.theme = saved;
+        }
+      } catch (_) {}
+    })();
+  </script>
+  <style>
+    :root {
+      --bg: #131316;
+      --window: #18181b;
+      --panel: #222226;
+      --panel-raised: #2b2b30;
+      --chrome: #222226;
+      --well: #121215;
+      --code-tint: rgba(236, 234, 230, 0.06);
+      --border: #36363e;
+      --border-strong: #464850;
+      --separator: #3e4048;
+      --text: #eceae6;
+      --muted: #b0aca4;
+      --button: #34343a;
+      --button-border: #4a4c54;
+      --button-hover: #44464e;
+      --button-text: #f8f7f5;
+      --accent: #589cf6;
+      --accent-soft: rgba(88, 156, 246, 0.14);
+      --accent-border: rgba(88, 156, 246, 0.42);
+      --on-accent: #121215;
+      --link: #7cb2fa;
+      --link-hover: #a0c8fc;
+      --shadow-stage: 0 22px 52px -22px rgba(0, 0, 0, 0.65);
+      --shadow-card: 0 6px 20px -16px rgba(0, 0, 0, 0.48);
+      --glow-a: rgba(88, 156, 246, 0.09);
+      --glow-b: rgba(176, 140, 220, 0.07);
+      --display: "Space Grotesk", "Inter", system-ui, -apple-system, sans-serif;
+      --sans: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+      --mono: "JetBrains Mono", "Cascadia Mono", "Fira Code", Menlo, Consolas, monospace;
+      --radius-sm: 2px;
+      --radius-md: 3px;
+      --radius-lg: 4px;
+      --max-w: 1104px;
+      --cycle-ms: 6500ms;
+    }
+
+    @media (prefers-color-scheme: light) {
+      :root:not([data-theme="dark"]) {
+        --bg: #ecece9;
+        --window: #f4f4f2;
+        --panel: #fcfcfb;
+        --panel-raised: #ffffff;
+        --chrome: #eaeae7;
+        --well: #ffffff;
+        --code-tint: rgba(36, 36, 40, 0.06);
+        --border: #dcdcd8;
+        --border-strong: #c4c4c0;
+        --separator: #d6d6d2;
+        --text: #242428;
+        --muted: #5f5c58;
+        --button: #eaeae7;
+        --button-border: #c4c4c0;
+        --button-hover: #dededa;
+        --button-text: #18181b;
+        --accent: #2563eb;
+        --accent-soft: rgba(37, 99, 235, 0.1);
+        --accent-border: rgba(37, 99, 235, 0.34);
+        --on-accent: #ffffff;
+        --link: #1d4ed8;
+        --link-hover: #1e40af;
+        --shadow-stage: 0 20px 46px -24px rgba(24, 24, 27, 0.18), 0 2px 6px -2px rgba(24, 24, 27, 0.06);
+        --shadow-card: 0 6px 18px -16px rgba(24, 24, 27, 0.14);
+        --glow-a: rgba(37, 99, 235, 0.07);
+        --glow-b: rgba(128, 70, 190, 0.06);
+      }
+    }
+
+    :root[data-theme="light"] {
+      color-scheme: light;
+      --bg: #ecece9;
+      --window: #f4f4f2;
+      --panel: #fcfcfb;
+      --panel-raised: #ffffff;
+      --chrome: #eaeae7;
+      --well: #ffffff;
+      --code-tint: rgba(36, 36, 40, 0.06);
+      --border: #dcdcd8;
+      --border-strong: #c4c4c0;
+      --separator: #d6d6d2;
+      --text: #242428;
+      --muted: #5f5c58;
+      --button: #eaeae7;
+      --button-border: #c4c4c0;
+      --button-hover: #dededa;
+      --button-text: #18181b;
+      --accent: #2563eb;
+      --accent-soft: rgba(37, 99, 235, 0.1);
+      --accent-border: rgba(37, 99, 235, 0.34);
+      --on-accent: #ffffff;
+      --link: #1d4ed8;
+      --link-hover: #1e40af;
+      --shadow-stage: 0 20px 46px -24px rgba(24, 24, 27, 0.18), 0 2px 6px -2px rgba(24, 24, 27, 0.06);
+      --shadow-card: 0 6px 18px -16px rgba(24, 24, 27, 0.14);
+      --glow-a: rgba(37, 99, 235, 0.07);
+      --glow-b: rgba(128, 70, 190, 0.06);
+    }
+
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+    }
+
+    /* Prevent mismatched link/background transitions during a manual theme toggle. */
+    .theme-switching *,
+    .theme-switching *::before,
+    .theme-switching *::after {
+      transition: none !important;
+    }
+
+    [hidden] {
+      display: none !important;
+    }
+
+    * { box-sizing: border-box; }
+    html {
+      -webkit-text-size-adjust: 100%;
+      scroll-padding-top: 20px;
+      overflow-x: clip;
+    }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 15.5px/1.55 var(--sans);
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      text-rendering: optimizeLegibility;
+      overflow-x: clip;
+    }
+
+    .wrap {
+      max-width: var(--max-w);
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    a {
+      color: var(--link);
+      text-decoration: none;
+      transition: color 0.14s ease;
+    }
+    a:hover {
+      color: var(--link-hover);
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+      border-radius: 2px;
+    }
+    code {
+      font-family: var(--mono);
+      font-size: 0.87em;
+      padding: 0.08em 0.3em;
+      border-radius: var(--radius-sm);
+      background: var(--code-tint);
+      color: var(--text);
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .skip {
+      position: fixed;
+      left: 16px;
+      top: -64px;
+      padding: 10px 16px;
+      background: var(--accent);
+      color: var(--on-accent);
+      font-weight: 600;
+      border-radius: var(--radius-sm);
+      z-index: 100;
+      transition: top 0.14s ease;
+    }
+    .skip:focus {
+      top: 12px;
+      text-decoration: none;
+    }
+
+    /* Header */
+    header {
+      border-bottom: 1px solid var(--separator);
+    }
+    .header-inner {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-height: 52px;
+      padding-top: 6px;
+      padding-bottom: 6px;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      font-family: var(--display);
+      font-size: 17px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--text);
+      margin-right: auto;
+      min-height: 40px;
+      padding: 4px 2px;
+      white-space: nowrap;
+    }
+    .brand:hover {
+      color: var(--text);
+      text-decoration: none;
+    }
+    .brand svg {
+      width: 24px;
+      height: 24px;
+      flex-shrink: 0;
+      transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .brand:hover svg {
+      transform: scale(1.06);
+    }
+
+    nav {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+    }
+    nav a {
+      display: inline-flex;
+      align-items: center;
+      min-height: 40px;
+      padding: 0 11px;
+      border-radius: var(--radius-sm);
+      color: var(--muted);
+      font-size: 14.5px;
+      font-weight: 500;
+      transition: color 0.14s ease, background 0.14s ease;
+    }
+    nav a:hover {
+      color: var(--text);
+      background: var(--panel);
+      text-decoration: none;
+    }
+    nav a[aria-current="page"] {
+      color: var(--text);
+      background: var(--panel);
+    }
+
+    .theme-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-width: 40px;
+      min-height: 40px;
+      padding: 0 10px;
+      margin-left: 4px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--panel);
+      color: var(--text);
+      font: 500 13.5px/1 var(--sans);
+      cursor: pointer;
+      transition: background 0.14s ease, border-color 0.14s ease;
+    }
+    .theme-btn:hover {
+      background: var(--button-hover);
+      border-color: var(--accent-border);
+    }
+    .theme-btn svg {
+      width: 15px;
+      height: 15px;
+      flex-shrink: 0;
+    }
+    .theme-btn .icon-sun { display: none; }
+    .theme-btn .icon-moon { display: block; }
+    :root[data-theme="light"] .theme-btn .icon-sun { display: block; }
+    :root[data-theme="light"] .theme-btn .icon-moon { display: none; }
+    @media (prefers-color-scheme: light) {
+      :root:not([data-theme="dark"]) .theme-btn .icon-sun { display: block; }
+      :root:not([data-theme="dark"]) .theme-btn .icon-moon { display: none; }
+    }
+
+    /* Hero */
+    .hero {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 6px 24px;
+      padding: 18px 0 14px;
+    }
+    .hero-copy {
+      display: flex;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 4px 16px;
+    }
+    h1 {
+      font-family: var(--display);
+      font-size: clamp(24px, 3vw, 32px);
+      line-height: 1.1;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      margin: 0;
+    }
+    .lede {
+      margin: 0;
+      color: var(--muted);
+      font-size: 15px;
+    }
+    .submit-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 13.5px;
+      font-weight: 500;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    .submit-link:hover {
+      color: var(--link);
+    }
+
+    /* Horizontal Split Spotlight (screenshot fills cleanly with zero pillarboxes,
+       keeping both the spotlight and the app grid visible above the fold). */
+    .spot-wrap {
+      position: relative;
+      isolation: isolate;
+    }
+    .spot-wrap::before {
+      content: "";
+      position: absolute;
+      inset: -14px -16px -18px;
+      z-index: -1;
+      border-radius: 14px;
+      background:
+        radial-gradient(56% 64% at 72% 45%, var(--glow-b), transparent 72%),
+        radial-gradient(52% 60% at 28% 35%, var(--glow-a), transparent 72%);
+      pointer-events: none;
+    }
+    .spot-shell {
+      border-radius: var(--radius-lg);
+      border: 1px solid var(--border-strong);
+      background: var(--window);
+      box-shadow: var(--shadow-stage);
+      overflow: hidden;
+    }
+    .spot-split {
+      display: grid;
+      grid-template-columns: minmax(0, 1.95fr) minmax(260px, 0.78fr);
+    }
+    .spot-stage {
+      position: relative;
+      background: #141417;
+      aspect-ratio: 16 / 10;
+      overflow: hidden;
+    }
+    .spot-shot-btn {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      cursor: zoom-in;
+    }
+    .spot-shot-btn:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: -2px;
+      border-radius: 0;
+    }
+    .spot-shot-btn img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      transition: opacity 0.18s ease;
+    }
+    .spot-shot-btn img.swapping {
+      opacity: 0.45;
+    }
+    .spot-zoom-hint {
+      position: absolute;
+      right: 10px;
+      bottom: 10px;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 8px;
+      border-radius: var(--radius-sm);
+      background: rgba(18, 18, 21, 0.86);
+      border: 1px solid rgba(236, 234, 230, 0.18);
+      color: #eceae6;
+      font: 500 11.5px/1 var(--mono);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.15s ease;
+    }
+    .spot-shot-btn:hover .spot-zoom-hint,
+    .spot-shot-btn:focus-visible .spot-zoom-hint {
+      opacity: 1;
+    }
+
+    .spot-aside {
+      display: flex;
+      flex-direction: column;
+      background: var(--panel);
+      border-left: 1px solid var(--separator);
+      min-width: 0;
+    }
+    .spot-info {
+      padding: 20px 20px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      flex: 1;
+    }
+    .spot-name {
+      margin: 0;
+      font-family: var(--display);
+      font-size: 22px;
+      line-height: 1.15;
+      font-weight: 700;
+      letter-spacing: -0.025em;
+    }
+    .spot-name a {
+      color: var(--text);
+    }
+    .spot-name a:hover {
+      color: var(--link);
+    }
+    .spot-platform {
+      margin: 0;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .spot-desc {
+      margin: 0;
+      font-size: 14.5px;
+      line-height: 1.55;
+      color: var(--muted);
+    }
+    .spot-pkgs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin-top: 2px;
+    }
+    .spot-pkgs code {
+      font-size: 12px;
+      padding: 2px 6px;
+      color: var(--muted);
+    }
+    .spot-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: auto;
+      padding-top: 10px;
+    }
+    .button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-height: 36px;
+      padding: 0 12px;
+      border-radius: var(--radius-sm);
+      font: 500 13.5px/1 var(--sans);
+      cursor: pointer;
+      background: var(--button);
+      border: 1px solid var(--button-border);
+      color: var(--button-text);
+      white-space: nowrap;
+      transition: background 0.14s ease, border-color 0.14s ease;
+    }
+    .button:hover {
+      background: var(--button-hover);
+      border-color: var(--accent-border);
+      color: var(--button-text);
+      text-decoration: none;
+    }
+    .button svg {
+      width: 13px;
+      height: 13px;
+      flex-shrink: 0;
+    }
+
+    /* Bottom transport strip inside right panel */
+    .spot-transport {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 12px 8px 16px;
+      background: var(--chrome);
+      border-top: 1px solid var(--separator);
+    }
+    .spot-count {
+      font-family: var(--mono);
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+      color: var(--muted);
+      user-select: none;
+    }
+    .spot-controls {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+    }
+    .ctrl-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 30px;
+      height: 30px;
+      padding: 0;
+      border-radius: var(--radius-sm);
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+      transition: color 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+    }
+    .ctrl-btn:hover {
+      color: var(--text);
+      background: var(--panel-raised);
+      border-color: var(--border);
+    }
+    .ctrl-btn[aria-pressed="true"] {
+      color: var(--text);
+      background: var(--panel-raised);
+      border-color: var(--border);
+    }
+    .ctrl-btn svg {
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+    }
+    #spot-auto .icon-play { display: none; }
+    #spot-auto[aria-pressed="true"] .icon-pause { display: none; }
+    #spot-auto[aria-pressed="true"] .icon-play { display: block; }
+
+    /* Hairline auto-advance progress bar along bottom edge of spotlight */
+    .spot-progress {
+      height: 2px;
+      background: var(--separator);
+      overflow: hidden;
+    }
+    .spot-progress-fill {
+      height: 100%;
+      width: 100%;
+      background: var(--accent);
+      transform-origin: left center;
+      transform: scaleX(0);
+    }
+    .spot-progress-fill.running {
+      animation: spot-fill var(--cycle-ms) linear forwards;
+    }
+    .spot-progress-fill.paused {
+      animation-play-state: paused;
+    }
+    @keyframes spot-fill {
+      from { transform: scaleX(0); }
+      to { transform: scaleX(1); }
+    }
+
+    /* Scalable Compact App Grid (iced.rs-style density) */
+    .catalog {
+      margin-top: 24px;
+    }
+    .section-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 10px;
+    }
+    .section-row h2 {
+      font-family: var(--display);
+      font-size: 16px;
+      line-height: 1.2;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      margin: 0;
+    }
+    .section-count {
+      font-family: var(--mono);
+      font-size: 12.5px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .app-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(238px, 1fr));
+      gap: 14px;
+      align-items: stretch;
+    }
+    .app-card {
+      display: flex;
+      flex-direction: column;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      box-shadow: var(--shadow-card);
+      overflow: hidden;
+      scroll-margin-top: 20px;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .app-card:hover {
+      border-color: var(--border-strong);
+    }
+    .app-card[data-active="true"] {
+      border-color: var(--accent);
+      box-shadow: var(--shadow-card), 0 0 0 1px var(--accent-soft);
+    }
+    .card-thumb {
+      display: block;
+      width: 100%;
+      aspect-ratio: 16 / 10;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      border-bottom: 1px solid var(--separator);
+      background: #141417;
+      overflow: hidden;
+      cursor: pointer;
+    }
+    .card-thumb:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: -2px;
+      border-radius: 0;
+    }
+    .card-thumb img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: top left;
+    }
+    .card-body {
+      padding: 11px 13px 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      flex: 1;
+    }
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .card-head h3 {
+      margin: 0;
+      font-family: var(--display);
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+    .card-head h3 a {
+      color: var(--text);
+    }
+    .card-head h3 a:hover {
+      color: var(--link);
+    }
+    .card-ext {
+      display: inline-flex;
+      align-items: center;
+      color: var(--muted);
+      padding: 2px;
+      border-radius: var(--radius-sm);
+    }
+    .card-ext:hover {
+      color: var(--link);
+    }
+    .card-ext svg {
+      width: 13px;
+      height: 13px;
+    }
+    .card-desc {
+      margin: 0;
+      font-size: 13px;
+      line-height: 1.48;
+      color: var(--muted);
+    }
+
+    /* Native Lightbox Dialog */
+    dialog.lightbox {
+      max-width: min(95vw, 1800px);
+      max-height: 94vh;
+      width: auto;
+      padding: 0;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-lg);
+      background: var(--window);
+      color: var(--text);
+      box-shadow: 0 28px 80px -20px rgba(0, 0, 0, 0.85);
+      overflow: hidden;
+    }
+    dialog.lightbox::backdrop {
+      background: rgba(10, 10, 13, 0.82);
+      backdrop-filter: blur(3px);
+    }
+    .lb-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 44px;
+      padding: 6px 10px 6px 14px;
+      background: var(--chrome);
+      border-bottom: 1px solid var(--separator);
+    }
+    .lb-title {
+      font-family: var(--display);
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--text);
+    }
+    .lb-meta {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--muted);
+      margin-right: auto;
+      font-variant-numeric: tabular-nums;
+    }
+    .lb-controls {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .lb-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 32px;
+      padding: 0 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--button-border);
+      background: var(--button);
+      color: var(--button-text);
+      font: 500 12.5px/1 var(--sans);
+      cursor: pointer;
+    }
+    .lb-btn:hover {
+      background: var(--button-hover);
+      border-color: var(--accent-border);
+    }
+    .lb-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      min-height: 32px;
+      padding: 0 8px;
+      border-radius: var(--radius-sm);
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--link);
+    }
+    .lb-link:hover {
+      background: var(--panel-raised);
+      text-decoration: none;
+    }
+    .lb-link svg {
+      width: 12px;
+      height: 12px;
+    }
+    .lb-stage {
+      background: #101013;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+    .lb-stage img {
+      display: block;
+      max-width: 100%;
+      max-height: calc(94vh - 48px);
+      width: auto;
+      height: auto;
+      object-fit: contain;
+    }
+
+    /* Footer */
+    footer {
+      margin-top: 44px;
+      border-top: 1px solid var(--separator);
+      color: var(--muted);
+      font-size: 13.5px;
+    }
+    .footer-inner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      padding-top: 16px;
+      padding-bottom: 28px;
+    }
+    .footer-meta {
+      margin-right: auto;
+      padding-right: 12px;
+    }
+    .footer-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 2px;
+    }
+    .footer-links a {
+      display: inline-flex;
+      align-items: center;
+      min-height: 40px;
+      padding: 0 9px;
+      border-radius: var(--radius-sm);
+      color: var(--muted);
+    }
+    .footer-links a:hover {
+      color: var(--text);
+      background: var(--panel);
+      text-decoration: none;
+    }
+
+    @media (max-width: 860px) {
+      .spot-split {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .spot-aside {
+        border-left: 0;
+        border-top: 1px solid var(--separator);
+      }
+      .spot-info {
+        padding: 14px 16px;
+        gap: 8px;
+      }
+      .spot-name {
+        font-size: 19px;
+      }
+      .spot-actions {
+        padding-top: 4px;
+      }
+    }
+
+    @media (max-width: 640px) {
+      .wrap {
+        padding: 0 16px;
+      }
+      .spot-wrap::before {
+        inset: -12px 0 -14px;
+      }
+      .theme-label {
+        display: none;
+      }
+      nav a {
+        padding: 0 8px;
+        font-size: 14px;
+      }
+      .app-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+      }
+      .spot-zoom-hint,
+      .lb-meta {
+        display: none;
+      }
+    }
+
+    @media (max-width: 520px) {
+      nav .extra {
+        display: none;
+      }
+    }
+
+    @media (max-width: 460px) {
+      .wrap {
+        padding: 0 10px;
+      }
+      .header-inner {
+        gap: 4px;
+      }
+      .brand {
+        gap: 5px;
+        font-size: 14px;
+      }
+      .brand svg {
+        width: 20px;
+        height: 20px;
+      }
+      nav {
+        gap: 0;
+      }
+      nav a {
+        padding: 0 4.5px;
+        font-size: 12px;
+      }
+      .theme-btn {
+        margin-left: 2px;
+        min-width: 34px;
+        min-height: 36px;
+        padding: 0;
+      }
+      .app-grid {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 12px;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        transition-duration: 0.01ms !important;
+      }
+      .spot-progress-fill.running {
+        animation: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <div class="sr-only" id="announce" role="status" aria-live="polite" aria-atomic="true"></div>
+
+  <header>
+    <div class="wrap header-inner">
+      <a class="brand" href="../" aria-label="nano-ui home">
+        <svg viewBox="0 0 64 64" aria-hidden="true"><defs><clipPath id="nano-ui-brand-eye"><path d="M7.5 34.5C13.5 18.8 25.2 15.6 38.8 18.0C47.2 19.5 53.2 23.8 57.2 29.8C51.6 44.8 41.6 51.2 30.2 51.2C19.2 51.2 11.4 44.8 7.5 34.5Z"/></clipPath><clipPath id="nano-ui-brand-sq"><path d="M20 3H44C56.2 3 61 7.8 61 20V44C61 56.2 56.2 61 44 61H20C7.8 61 3 56.2 3 44V20C3 7.8 7.8 3 20 3Z"/></clipPath><linearGradient id="nano-ui-brand-rim" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#ffffff" stop-opacity="0.18"/><stop offset="55%" stop-color="#ffffff" stop-opacity="0.06"/><stop offset="100%" stop-color="#ffffff" stop-opacity="0.08"/></linearGradient></defs><path d="M20 3H44C56.2 3 61 7.8 61 20V44C61 56.2 56.2 61 44 61H20C7.8 61 3 56.2 3 44V20C3 7.8 7.8 3 20 3Z" fill="#6150a5"/><path d="M20 3H44C56.2 3 61 7.8 61 20V44C61 56.2 56.2 61 44 61H20C7.8 61 3 56.2 3 44V20C3 7.8 7.8 3 20 3Z" fill="none" stroke="url(#nano-ui-brand-rim)" stroke-width="2" clip-path="url(#nano-ui-brand-sq)"/><path d="M7.5 34.5C13.5 18.8 25.2 15.6 38.8 18.0C47.2 19.5 53.2 23.8 57.2 29.8C51.6 44.8 41.6 51.2 30.2 51.2C19.2 51.2 11.4 44.8 7.5 34.5Z" fill="#f4f4f2"/><g clip-path="url(#nano-ui-brand-eye)"><path d="M36.2 21A15.6 15.6 0 1 0 36.2 52.2A15.6 15.6 0 1 0 36.2 21Z" fill="#16141f"/><path d="M28.44 29.61C28.73 29.32 29.54 28.38 30.18 27.85C30.83 27.33 31.55 26.83 32.31 26.46C33.08 26.09 33.93 25.79 34.78 25.63C35.63 25.46 36.54 25.41 37.41 25.48C38.28 25.56 39.18 25.77 40 26.08C40.81 26.4 41.59 26.87 42.29 27.39C42.98 27.9 43.62 28.53 44.16 29.19C44.7 29.85 45.17 30.58 45.54 31.33C45.9 32.08 46.18 32.89 46.36 33.68C46.54 34.48 46.63 35.31 46.62 36.11C46.61 36.91 46.5 37.72 46.31 38.48C46.12 39.24 45.83 39.98 45.48 40.66C45.12 41.34 44.68 41.98 44.19 42.54C43.7 43.11 43.13 43.62 42.54 44.04C41.94 44.46 41.29 44.82 40.63 45.08C39.97 45.35 39.26 45.53 38.58 45.63C37.89 45.73 37.18 45.74 36.5 45.68C35.83 45.61 35.15 45.46 34.53 45.24C33.9 45.03 33.3 44.73 32.75 44.37C32.21 44.02 31.71 43.6 31.27 43.14C30.84 42.68 30.46 42.16 30.15 41.62C29.85 41.09 29.61 40.5 29.44 39.92C29.28 39.34 29.18 38.73 29.16 38.15C29.14 37.56 29.19 36.96 29.31 36.39C29.42 35.83 29.61 35.27 29.85 34.76C30.09 34.25 30.4 33.76 30.75 33.33C31.09 32.91 31.5 32.52 31.93 32.19C32.35 31.86 32.83 31.58 33.3 31.37C33.78 31.16 34.3 31 34.8 30.91C35.3 30.81 35.82 30.78 36.32 30.81C36.82 30.83 37.32 30.92 37.78 31.06C38.25 31.2 38.89 31.53 39.11 31.63A1.43 1.43 0 0 1 38.04 34.27L38.04 34.27C37.93 34.22 37.6 34.02 37.35 33.93C37.11 33.85 36.84 33.78 36.57 33.75C36.31 33.73 36.02 33.73 35.75 33.76C35.47 33.8 35.18 33.87 34.92 33.97C34.65 34.08 34.38 34.22 34.14 34.38C33.89 34.55 33.66 34.76 33.45 34.98C33.25 35.21 33.07 35.47 32.92 35.75C32.77 36.03 32.65 36.34 32.57 36.65C32.5 36.96 32.45 37.3 32.45 37.63C32.45 37.96 32.49 38.31 32.57 38.64C32.65 38.97 32.77 39.3 32.94 39.61C33.1 39.92 33.31 40.23 33.55 40.5C33.79 40.77 34.07 41.02 34.38 41.23C34.69 41.44 35.03 41.62 35.39 41.75C35.75 41.89 36.14 41.98 36.53 42.03C36.92 42.07 37.34 42.08 37.74 42.02C38.15 41.97 38.56 41.87 38.96 41.72C39.35 41.57 39.74 41.37 40.1 41.12C40.45 40.87 40.8 40.57 41.1 40.24C41.39 39.91 41.67 39.52 41.88 39.12C42.1 38.71 42.28 38.26 42.4 37.8C42.52 37.34 42.6 36.85 42.61 36.36C42.62 35.88 42.57 35.37 42.47 34.88C42.37 34.39 42.2 33.89 41.98 33.42C41.76 32.96 41.48 32.5 41.15 32.09C40.82 31.68 40.43 31.29 40.01 30.95C39.59 30.61 39.11 30.32 38.62 30.05C38.12 29.77 37.59 29.52 37.03 29.32C36.46 29.12 35.85 28.94 35.21 28.84C34.57 28.74 33.88 28.68 33.19 28.71C32.49 28.75 31.74 28.85 31.03 29.07C30.31 29.3 29.26 29.88 28.91 30.04Z" fill="#ffffff"/></g></svg>
+        nano-ui
+      </a>
+      <nav aria-label="Site">
+        <a href="../book/">Book</a>
+        <a href="../demo/">Sampler</a>
+        <a href="./" aria-current="page">Showcase</a>
+        <a class="extra" href="https://hackage.haskell.org/package/nano-ui">Hackage</a>
+        <a href="https://github.com/goolord/nano-ui">GitHub</a>
+      </nav>
+      <button class="theme-btn" id="theme-toggle" type="button" aria-label="Switch color theme" title="Toggle light and dark theme">
+        <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
+        <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></svg>
+        <span class="theme-label" id="theme-label">Light</span>
+      </button>
+    </div>
+  </header>
+
+  <main id="main" class="wrap">
+    <div class="hero">
+      <div class="hero-copy">
+        <h1>Showcase</h1>
+        <p class="lede">Desktop apps written in Haskell with <code>nano-ui</code>.</p>
+      </div>
+      <a class="submit-link" href="https://github.com/goolord/nano-ui/issues">Add yours on GitHub &rarr;</a>
+    </div>
+
+    <section class="spot-wrap" id="spotlight" aria-label="Featured app preview" aria-roledescription="carousel">
+      <div class="spot-shell">
+        <div class="spot-split">
+          <div class="spot-stage">
+            <button class="spot-shot-btn" id="spot-shot-btn" type="button" aria-label="Inspect Stronghead screenshot full size">
+              <img id="spot-img" src="stronghead.png" width="1875" height="1200" fetchpriority="high" alt="Stronghead GHC profiler showing an eventlog timeline, GC pauses, heap size, and thread states">
+              <span class="spot-zoom-hint" aria-hidden="true">Full size</span>
+            </button>
+          </div>
+          <div class="spot-aside">
+            <div class="spot-info">
+              <p class="spot-platform" id="spot-platform">Linux · macOS · Windows</p>
+              <h2 class="spot-name"><a id="spot-name" href="https://github.com/goolord/stronghead">Stronghead</a></h2>
+              <p class="spot-desc" id="spot-desc">GHC profiler and debugger for eventlogs, heap profiles, Core/STG dumps, and GHCi.</p>
+              <div class="spot-pkgs" id="spot-pkgs">
+                <code>nano-ui</code><code>nano-ui-sdl</code><code>nano-ui-svg</code>
+              </div>
+              <div class="spot-actions">
+                <a class="button" id="spot-repo" href="https://github.com/goolord/stronghead">
+                  GitHub
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 11 11 5M6 5h5v5"/></svg>
+                </a>
+                <a class="button" id="spot-site" href="#" hidden>
+                  Download
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 11 11 5M6 5h5v5"/></svg>
+                </a>
+                <button class="button" id="spot-zoom" type="button">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2h4v4M6 14H2v-4M14 2 9.5 6.5M2 14l4.5-4.5"/></svg>
+                  Full size
+                </button>
+              </div>
+            </div>
+            <div class="spot-transport">
+              <span class="spot-count" id="spot-count">1 / 4</span>
+              <div class="spot-controls">
+                <button class="ctrl-btn" id="spot-prev" type="button" aria-label="Previous app" title="Previous (Left arrow)">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5 5.5 8 10 12.5"/></svg>
+                </button>
+                <button class="ctrl-btn" id="spot-auto" type="button" aria-label="Pause auto-advance" aria-pressed="false" title="Pause or resume auto-advance">
+                  <svg class="icon-pause" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3.5" y="3" width="3" height="10" rx="0.8"/><rect x="9.5" y="3" width="3" height="10" rx="0.8"/></svg>
+                  <svg class="icon-play" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.5 3.2 12.8 8 4.5 12.8Z"/></svg>
+                </button>
+                <button class="ctrl-btn" id="spot-next" type="button" aria-label="Next app" title="Next (Right arrow)">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="spot-progress" aria-hidden="true">
+          <div class="spot-progress-fill" id="spot-progress-fill"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="catalog" aria-labelledby="catalog-title">
+      <div class="section-row">
+        <h2 id="catalog-title">Apps</h2>
+        <span class="section-count" id="catalog-count">4 apps</span>
+      </div>
+
+      <div class="app-grid" id="app-grid">
+        <article class="app-card" id="stronghead" data-active="true"
+          data-title="Stronghead"
+          data-src="stronghead.png"
+          data-w="1875"
+          data-h="1200"
+          data-platform="Linux · macOS · Windows"
+          data-pkgs="nano-ui,nano-ui-sdl,nano-ui-svg"
+          data-repo="https://github.com/goolord/stronghead"
+          data-desc="GHC profiler and debugger for eventlogs, heap profiles, Core/STG dumps, and GHCi.">
+          <button class="card-thumb" type="button" aria-label="Show Stronghead in spotlight">
+            <img src="stronghead.png" width="1875" height="1200" loading="lazy" decoding="async" alt="Stronghead GHC profiler showing an eventlog timeline, GC pauses, heap size, and thread states">
+          </button>
+          <div class="card-body">
+            <div class="card-head">
+              <h3><a href="https://github.com/goolord/stronghead">Stronghead</a></h3>
+              <a class="card-ext" href="https://github.com/goolord/stronghead" aria-label="Stronghead on GitHub">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 11 11 5M6 5h5v5"/></svg>
+              </a>
+            </div>
+            <p class="card-desc">GHC profiler and debugger for eventlogs, heap profiles, Core/STG dumps, and GHCi.</p>
+          </div>
+        </article>
+
+        <article class="app-card" id="ned"
+          data-title="ned"
+          data-src="ned.png"
+          data-w="2560"
+          data-h="1440"
+          data-platform="Linux · macOS · Windows"
+          data-pkgs="nano-ui,nano-ui-sdl,nano-ui-markdown"
+          data-repo="https://github.com/goolord/ned"
+          data-desc="Small, fast code editor built on nano-rope with Vim keys, LSP, and split panes.">
+          <button class="card-thumb" type="button" aria-label="Show ned in spotlight">
+            <img src="ned.png" width="2560" height="1440" loading="lazy" decoding="async" alt="ned source code editor with file tree sidebar, tabs, Haskell code, and Vim status bar">
+          </button>
+          <div class="card-body">
+            <div class="card-head">
+              <h3><a href="https://github.com/goolord/ned">ned</a></h3>
+              <a class="card-ext" href="https://github.com/goolord/ned" aria-label="ned on GitHub">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 11 11 5M6 5h5v5"/></svg>
+              </a>
+            </div>
+            <p class="card-desc">Small, fast code editor built on <code>nano-rope</code> with Vim keys, LSP, and split panes.</p>
+          </div>
+        </article>
+
+        <article class="app-card" id="cabalist"
+          data-title="cabalist"
+          data-src="cabalist.png"
+          data-w="1500"
+          data-h="1000"
+          data-platform="Linux · macOS · Windows"
+          data-pkgs="nano-ui,nano-ui-sdl"
+          data-repo="https://github.com/goolord/cabalist"
+          data-desc="Stepped Hackage release tool for single packages and monorepos, modeled on hkgr.">
+          <button class="card-thumb" type="button" aria-label="Show cabalist in spotlight">
+            <img src="cabalist.png" width="1500" height="1000" loading="lazy" decoding="async" alt="cabalist showing a two-package monorepo release track from Version through Published">
+          </button>
+          <div class="card-body">
+            <div class="card-head">
+              <h3><a href="https://github.com/goolord/cabalist">cabalist</a></h3>
+              <a class="card-ext" href="https://github.com/goolord/cabalist" aria-label="cabalist on GitHub">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 11 11 5M6 5h5v5"/></svg>
+              </a>
+            </div>
+            <p class="card-desc">Stepped Hackage release tool for single packages and monorepos, modeled on hkgr.</p>
+          </div>
+        </article>
+
+        <article class="app-card" id="winget-gui"
+          data-title="winget-gui"
+          data-src="winget-gui.png"
+          data-w="1560"
+          data-h="960"
+          data-platform="Windows 10 / 11"
+          data-pkgs="nano-ui,nano-ui-sdl"
+          data-repo="https://github.com/goolord/winget-gui"
+          data-site="https://goolord.github.io/winget-gui/"
+          data-desc="Faster replacement for Windows' Installed apps page, with bulk and scripted uninstall.">
+          <button class="card-thumb" type="button" aria-label="Show winget-gui in spotlight">
+            <img src="winget-gui.png" width="1560" height="960" loading="lazy" decoding="async" alt="winget-gui listing installed Windows apps sorted by size with inline storage bars">
+          </button>
+          <div class="card-body">
+            <div class="card-head">
+              <h3><a href="https://github.com/goolord/winget-gui">winget-gui</a></h3>
+              <a class="card-ext" href="https://github.com/goolord/winget-gui" aria-label="winget-gui on GitHub">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 11 11 5M6 5h5v5"/></svg>
+              </a>
+            </div>
+            <p class="card-desc">Faster replacement for Windows' Installed apps page, with bulk and scripted uninstall.</p>
+          </div>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap footer-inner">
+      <span class="footer-meta">nano-ui · GHC 9.10-9.14 · MIT license</span>
+      <div class="footer-links">
+        <a href="../">Home</a>
+        <a href="../book/">Book</a>
+        <a href="../demo/">Sampler</a>
+        <a href="./">Showcase</a>
+        <a href="https://hackage.haskell.org/package/nano-ui">Hackage</a>
+        <a href="https://github.com/goolord/nano-ui">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <dialog class="lightbox" id="lightbox" aria-label="Full-size screenshot viewer">
+    <div class="lb-bar">
+      <span class="lb-title" id="lb-title"></span>
+      <span class="lb-meta" id="lb-meta"></span>
+      <div class="lb-controls">
+        <button class="lb-btn" id="lb-prev" type="button" aria-label="Previous screenshot">Prev</button>
+        <button class="lb-btn" id="lb-next" type="button" aria-label="Next screenshot">Next</button>
+        <a class="lb-link" id="lb-repo" href="#">
+          GitHub
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 11 11 5M6 5h5v5"/></svg>
+        </a>
+        <button class="lb-btn" id="lb-close" type="button" aria-label="Close viewer">Close</button>
+      </div>
+    </div>
+    <div class="lb-stage">
+      <img id="lb-img" alt="">
+    </div>
+  </dialog>
+
+  <script>
+    (() => {
+      const root = document.documentElement;
+      const themeToggle = document.getElementById("theme-toggle");
+      const themeLabel = document.getElementById("theme-label");
+      const themeColorMeta = document.getElementById("theme-color-meta");
+      const announce = document.getElementById("announce");
+
+      const say = (msg) => {
+        if (!announce) return;
+        announce.textContent = "";
+        requestAnimationFrame(() => { announce.textContent = msg; });
+      };
+
+      const osLight = window.matchMedia("(prefers-color-scheme: light)");
+      const currentTheme = () => {
+        const explicit = root.dataset.theme;
+        if (explicit === "light" || explicit === "dark") return explicit;
+        return osLight.matches ? "light" : "dark";
+      };
+
+      const applyThemeUi = (theme, persist) => {
+        if (persist) {
+          root.classList.add("theme-switching");
+          root.dataset.theme = theme;
+          try { localStorage.setItem("nano-ui-theme", theme); } catch (_) {}
+          void root.offsetHeight;
+          requestAnimationFrame(() => root.classList.remove("theme-switching"));
+        }
+        const next = theme === "dark" ? "light" : "dark";
+        themeToggle.setAttribute("aria-label", `Switch to ${next} theme`);
+        themeToggle.setAttribute("aria-pressed", String(theme === "light"));
+        themeLabel.textContent = next === "light" ? "Light" : "Dark";
+        if (themeColorMeta) themeColorMeta.content = theme === "light" ? "#ecece9" : "#131316";
+      };
+
+      applyThemeUi(currentTheme(), false);
+      themeToggle.addEventListener("click", () => {
+        const next = currentTheme() === "dark" ? "light" : "dark";
+        applyThemeUi(next, true);
+      });
+      osLight.addEventListener("change", () => {
+        if (!root.dataset.theme) applyThemeUi(currentTheme(), false);
+      });
+
+      // Read showcase items directly from the DOM so adding a card updates everything.
+      const cards = [...document.querySelectorAll("#app-grid .app-card")];
+      const items = cards.map((card) => {
+        const img = card.querySelector("img");
+        return {
+          id: card.id,
+          card,
+          title: card.dataset.title || "",
+          src: card.dataset.src || (img ? img.getAttribute("src") : ""),
+          w: Number(card.dataset.w) || 0,
+          h: Number(card.dataset.h) || 0,
+          platform: card.dataset.platform || "",
+          pkgs: (card.dataset.pkgs || "").split(",").map((s) => s.trim()).filter(Boolean),
+          repo: card.dataset.repo || "#",
+          site: card.dataset.site || "",
+          desc: card.dataset.desc || "",
+          alt: img ? img.alt : ""
+        };
+      });
+
+      const countEl = document.getElementById("catalog-count");
+      if (countEl) countEl.textContent = `${items.length} ${items.length === 1 ? "app" : "apps"}`;
+
+      const spotlight = document.getElementById("spotlight");
+      const spotPlatform = document.getElementById("spot-platform");
+      const spotName = document.getElementById("spot-name");
+      const spotPkgs = document.getElementById("spot-pkgs");
+      const spotCount = document.getElementById("spot-count");
+      const spotImg = document.getElementById("spot-img");
+      const spotShotBtn = document.getElementById("spot-shot-btn");
+      const spotDesc = document.getElementById("spot-desc");
+      const spotRepo = document.getElementById("spot-repo");
+      const spotSite = document.getElementById("spot-site");
+      const spotPrev = document.getElementById("spot-prev");
+      const spotNext = document.getElementById("spot-next");
+      const spotAuto = document.getElementById("spot-auto");
+      const spotZoom = document.getElementById("spot-zoom");
+      const progressFill = document.getElementById("spot-progress-fill");
+
+      const dialog = document.getElementById("lightbox");
+      const lbImg = document.getElementById("lb-img");
+      const lbTitle = document.getElementById("lb-title");
+      const lbMeta = document.getElementById("lb-meta");
+      const lbRepo = document.getElementById("lb-repo");
+      const lbPrev = document.getElementById("lb-prev");
+      const lbNext = document.getElementById("lb-next");
+      const lbClose = document.getElementById("lb-close");
+
+      const CYCLE_MS = 6500;
+      const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+      let activeIndex = 0;
+      let userPaused = reducedMotion.matches;
+      let hovered = false;
+      let focused = false;
+      let inView = true;
+      let timer = null;
+      let startedAt = 0;
+      let remaining = CYCLE_MS;
+
+      const syncLightbox = () => {
+        const item = items[activeIndex];
+        lbImg.src = item.src;
+        lbImg.alt = item.alt;
+        lbTitle.textContent = item.title;
+        lbMeta.textContent = `${item.w} x ${item.h} · ${activeIndex + 1} / ${items.length}`;
+        lbRepo.href = item.repo;
+      };
+
+      const shouldRun = () =>
+        items.length > 1 &&
+        !userPaused &&
+        !hovered &&
+        !focused &&
+        inView &&
+        !document.hidden &&
+        !dialog.open;
+
+      const updateAutoBtn = () => {
+        spotAuto.setAttribute("aria-pressed", String(userPaused));
+        spotAuto.setAttribute("aria-label", userPaused ? "Resume auto-advance" : "Pause auto-advance");
+      };
+
+      const clearTick = () => {
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+      };
+
+      const scheduleTick = () => {
+        clearTick();
+        if (!shouldRun()) return;
+        startedAt = performance.now();
+        timer = setTimeout(() => {
+          timer = null;
+          select(activeIndex + 1, { fromAuto: true });
+        }, remaining);
+      };
+
+      const resetProgress = () => {
+        remaining = CYCLE_MS;
+        progressFill.classList.remove("running", "paused");
+        progressFill.style.transform = "scaleX(0)";
+        void progressFill.offsetWidth;
+        if (shouldRun()) {
+          progressFill.style.transform = "";
+          progressFill.classList.add("running");
+          scheduleTick();
+        }
+      };
+
+      const syncPlayback = () => {
+        updateAutoBtn();
+        if (shouldRun()) {
+          if (!progressFill.classList.contains("running")) {
+            resetProgress();
+          } else {
+            progressFill.classList.remove("paused");
+            scheduleTick();
+          }
+        } else {
+          if (timer !== null) {
+            remaining = Math.max(250, remaining - (performance.now() - startedAt));
+            clearTick();
+          }
+          if (userPaused) {
+            progressFill.classList.remove("running", "paused");
+            progressFill.style.transform = "scaleX(0)";
+            remaining = CYCLE_MS;
+          } else if (progressFill.classList.contains("running")) {
+            progressFill.classList.add("paused");
+          }
+        }
+      };
+
+      const select = (idx, opts = {}) => {
+        if (!items.length) return;
+        activeIndex = (idx + items.length) % items.length;
+        const item = items[activeIndex];
+
+        spotPlatform.textContent = item.platform;
+        spotName.textContent = item.title;
+        spotName.href = item.repo;
+        spotCount.textContent = `${activeIndex + 1} / ${items.length}`;
+        spotDesc.textContent = item.desc;
+        spotRepo.href = item.repo;
+        spotShotBtn.setAttribute("aria-label", `Inspect ${item.title} screenshot full size`);
+
+        spotPkgs.replaceChildren(...item.pkgs.map((name) => {
+          const code = document.createElement("code");
+          code.textContent = name;
+          return code;
+        }));
+
+        if (item.site) {
+          spotSite.href = item.site;
+          spotSite.hidden = false;
+        } else {
+          spotSite.hidden = true;
+        }
+
+        if (spotImg.getAttribute("src") !== item.src) {
+          spotImg.classList.add("swapping");
+          spotImg.src = item.src;
+          spotImg.width = item.w;
+          spotImg.height = item.h;
+          spotImg.alt = item.alt;
+          requestAnimationFrame(() => spotImg.classList.remove("swapping"));
+        }
+
+        cards.forEach((c, i) => {
+          c.dataset.active = String(i === activeIndex);
+        });
+
+        if (dialog.open) syncLightbox();
+        if (opts.announce) say(`Showing ${item.title}, ${activeIndex + 1} of ${items.length}`);
+        if (opts.scrollToStage) {
+          const rect = spotlight.getBoundingClientRect();
+          if (rect.top < 0 || rect.bottom > window.innerHeight) {
+            spotlight.scrollIntoView({ behavior: reducedMotion.matches ? "auto" : "smooth", block: "nearest" });
+          }
+        }
+        resetProgress();
+      };
+
+      const openLightbox = () => {
+        syncLightbox();
+        if (typeof dialog.showModal === "function") {
+          dialog.showModal();
+          syncPlayback();
+        } else {
+          window.open(items[activeIndex].src, "_blank", "noopener");
+        }
+      };
+
+      cards.forEach((card, i) => {
+        const thumb = card.querySelector(".card-thumb");
+        if (!thumb) return;
+        thumb.addEventListener("click", () => {
+          if (i === activeIndex) {
+            openLightbox();
+          } else {
+            select(i, { announce: true, scrollToStage: true });
+          }
+        });
+      });
+
+      spotPrev.addEventListener("click", () => select(activeIndex - 1, { announce: true }));
+      spotNext.addEventListener("click", () => select(activeIndex + 1, { announce: true }));
+      spotAuto.addEventListener("click", () => {
+        userPaused = !userPaused;
+        syncPlayback();
+        say(userPaused ? "Auto-advance paused" : "Auto-advance resumed");
+      });
+      spotZoom.addEventListener("click", openLightbox);
+      spotShotBtn.addEventListener("click", openLightbox);
+
+      spotlight.addEventListener("pointerenter", () => { hovered = true; syncPlayback(); });
+      spotlight.addEventListener("pointerleave", () => { hovered = false; syncPlayback(); });
+      spotlight.addEventListener("focusin", () => { focused = true; syncPlayback(); });
+      spotlight.addEventListener("focusout", (e) => {
+        if (!spotlight.contains(e.relatedTarget)) {
+          focused = false;
+          syncPlayback();
+        }
+      });
+      spotlight.addEventListener("keydown", (e) => {
+        if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          select(activeIndex - 1, { announce: true });
+        } else if (e.key === "ArrowRight") {
+          e.preventDefault();
+          select(activeIndex + 1, { announce: true });
+        }
+      });
+
+      lbPrev.addEventListener("click", () => select(activeIndex - 1));
+      lbNext.addEventListener("click", () => select(activeIndex + 1));
+      lbClose.addEventListener("click", () => dialog.close());
+      dialog.addEventListener("close", syncPlayback);
+      dialog.addEventListener("click", (e) => {
+        if (e.target === dialog) dialog.close();
+      });
+      dialog.addEventListener("keydown", (e) => {
+        if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          select(activeIndex - 1);
+        } else if (e.key === "ArrowRight") {
+          e.preventDefault();
+          select(activeIndex + 1);
+        }
+      });
+
+      document.addEventListener("visibilitychange", syncPlayback);
+      if ("IntersectionObserver" in window) {
+        new IntersectionObserver((entries) => {
+          inView = entries[0].isIntersecting;
+          syncPlayback();
+        }, { threshold: 0.2 }).observe(spotlight);
+      }
+
+      const selectFromHash = () => {
+        const hash = location.hash.slice(1);
+        if (!hash) return false;
+        const idx = items.findIndex((it) => it.id === hash);
+        if (idx >= 0) {
+          select(idx);
+          return true;
+        }
+        return false;
+      };
+
+      window.addEventListener("hashchange", selectFromHash);
+      if (!selectFromHash()) {
+        select(0);
+      }
+    })();
+  </script>
+</body>
+</html>
