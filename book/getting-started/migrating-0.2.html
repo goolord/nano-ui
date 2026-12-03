@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "coal";
             const default_dark_theme = "coal";
-            window.path_to_searchindex_js = "../searchindex-3066171a.js";
+            window.path_to_searchindex_js = "../searchindex-7e7a18cd.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-aa96699d.js"></script>
@@ -272,7 +272,7 @@ custom drawing, and backend helpers live in dedicated modules:</p>
 <tr><th>Symbols</th><th>0.2 module</th></tr>
 </thead>
 <tbody>
-<tr><td>Built-in themes (<code>tomorrowNightMinDarkTheme</code>, <code>nordTheme</code>, …)</td><td><code>NanoUI.Themes</code></td></tr>
+<tr><td>Built-in themes (<code>tomorrowNightMinDarkTheme</code>, <code>tomorrowMinLightTheme</code>, <code>tomorrowMidnightMinDarkTheme</code>)</td><td><code>NanoUI.Themes</code></td></tr>
 <tr><td><code>paneGrid</code>, <code>GridNode</code>, <code>PaneGridConfig</code>, <code>PaneGridCtx</code>, <code>PaneDropLocation</code>, <code>paneDragHandle</code></td><td><code>NanoUI.Widgets.PaneGrid</code></td></tr>
 <tr><td><code>customWidget</code>, <code>CustomWidgetSpec</code>, <code>defaultCustomWidgetSpec</code>, <code>DrawOp</code>, <code>KeyClaim</code>, <code>runCanvasFor</code>, <code>bindVar</code></td><td><code>NanoUI.Widgets.Custom</code></td></tr>
 <tr><td><code>captionButtons</code>, <code>dragSpans</code>, <code>windowFrame</code>, <code>WindowFrame</code></td><td><code>NanoUI.Chrome</code></td></tr>
@@ -327,7 +327,7 @@ directly to widget config layout fields without applying <code>defaultLayout</co
 <tr><td><code>widgetCursor :: CustomDrawContext -&gt; UiCursorKind</code></td><td><code>widgetCursor :: CustomDrawContext -&gt; Rect -&gt; V2 -&gt; UiCursorKind</code></td></tr>
 <tr><td><code>parseSvg :: Text -&gt; Either Text Svg</code></td><td><code>parseSvg :: ByteString -&gt; Either Text Svg</code> (UTF-8)</td></tr>
 <tr><td><code>Theme { ... }</code> record construction</td><td>Update <code>defaultTheme { ... }</code> or <code>defaultLightTheme { ... }</code> (<code>themePage</code>, <code>themePopup</code>, <code>themeSuccess</code>, <code>themeWarning</code>, <code>themeDanger</code> were added)</td></tr>
-<tr><td><code>Style { ... }</code> record construction</td><td>Update <code>defaultStyle</code> or an existing theme style (<code>styleBorderSides</code> was added)</td></tr>
+<tr><td><code>Style { ... }</code> record construction</td><td>Update an existing theme style such as <code>themePanel defaultTheme</code> (<code>styleBorderSides</code> was added)</td></tr>
 <tr><td><code>TextFont</code> positional construction</td><td>Gained a trailing <code>Bool</code> field (<code>textFontTabular</code>, pass <code>False</code> for proportional digits)</td></tr>
 <tr><td><code>foldInputKeys</code> / <code>inputKeysElem</code> from <code>NanoUI</code></td><td>Import from <code>NanoUI.Input</code></td></tr>
 <tr><td><code>nextId</code> from <code>NanoUI</code></td><td>Import from <code>NanoUI.Monad</code></td></tr>
