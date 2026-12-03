@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "coal";
             const default_dark_theme = "coal";
-            window.path_to_searchindex_js = "../searchindex-7e7a18cd.js";
+            window.path_to_searchindex_js = "../searchindex-4c568bd0.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-aa96699d.js"></script>
@@ -189,9 +189,10 @@
 <li>For <code>nano-ui-rgfw</code> (zero-SDL backend for quick experiments): no third-party C libraries. On Windows and macOS it links only OS libraries; on Linux it needs X11 development headers (<code>libx11-dev</code>, <code>libxcursor-dev</code>, <code>libxrandr-dev</code>, <code>libxi-dev</code>, <code>libgl1-mesa-dev</code>).</li>
 </ul>
 <h3 id="starter-templates"><a class="header" href="#starter-templates">Starter templates</a></h3>
-<p>The repository ships two minimal starter projects under <a href="https://github.com/goolord/nano-ui/tree/main/templates/sdl"><code>templates/sdl</code></a> and <a href="https://github.com/goolord/nano-ui/tree/main/templates/rgfw"><code>templates/rgfw</code></a>. With Nix flakes:</p>
+<p>The repository ships three minimal starter projects under <a href="https://github.com/goolord/nano-ui/tree/main/templates/sdl"><code>templates/sdl</code></a>, <a href="https://github.com/goolord/nano-ui/tree/main/templates/rgfw"><code>templates/rgfw</code></a>, and <a href="https://github.com/goolord/nano-ui/tree/main/templates/web"><code>templates/web</code></a>. With Nix flakes:</p>
 <pre><code class="language-sh">nix flake init -t github:goolord/nano-ui#sdl   # full SDL3 desktop app
 nix flake init -t github:goolord/nano-ui#rgfw  # zero-SDL RGFW starter
+nix flake init -t github:goolord/nano-ui#web   # browser WebAssembly starter
 </code></pre>
 <h3 id="nix-linux-and-macos"><a class="header" href="#nix-linux-and-macos">Nix (Linux and macOS)</a></h3>
 <p>Inside a checkout of the <code>nano-ui</code> repository (or either template), <code>nix develop</code> drops you into a shell with GHC, Cabal, and the backend dependencies already configured.</p>
