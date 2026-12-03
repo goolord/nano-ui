@@ -15,7 +15,7 @@ How web UI mental models translate to `nano-ui`:
 | `<div style="display:flex; flex-direction:column">` | `column` / `columnWith mods` |
 | `<div>` with background and border | `panel` / `panelWith mods` |
 | `<article class="card">` | `card` (full width, minimum width, panel surface) |
-| `<aside class="alert warning">` | `callout color body` (tinted panel), color from `themeWarning <$> uiTheme` |
+| `<aside class="alert warning">` | `calloutTone Warning body` (or `callout color body` for a custom tint color) |
 | `<header>`, `<nav>`, `<main>`, `<footer>`, `<section>` | `column` / `row` / `panel` organized into plain Haskell functions |
 | `<h1>`..`<h6>` | `heading`, or `labelWith (fontSize 28 . fontBold)` for custom sizes |
 | `<p>` | `label` (wraps inside a column), `muted` for secondary text |
@@ -104,7 +104,7 @@ How web UI mental models translate to `nano-ui`:
 | `position: sticky` | None: place the sticky header outside the scroller |
 | `z-index` | Call order inside `layers` (later draws on top); overlays always sit above the page |
 | `overflow: hidden` | `clipBox mods body` |
-| `overflow: auto` | `scrollWith (fixedH 240 . fillW) body` (needs bounded size), `scroll2D` for both axes, `ScrollOverlay` for floating thumbs |
+| `overflow: auto` | `scrollWith (fixedH 240 . fillW) body` (needs bounded size), `scroll2D` for both axes, `ScrollOverlay` for floating thumbs, `scrollBare = True` for borderless wells |
 | `overflow-x: hidden; text-overflow: ellipsis` | `labelWith (fillW . singleLine)` (with `ellipsisEnd`, `ellipsisMiddle`, or `ellipsisStart`) |
 | `white-space: normal` | `label` inside a column wraps to the column width |
 | `overflow-wrap: anywhere` | `breakAnywhere` |
@@ -119,7 +119,7 @@ How web UI mental models translate to `nano-ui`:
 
 ## Visual properties
 
-Colors, borders, and corner radii live in the active `Theme`. Adjust them for a subtree with `styled`, targeting the surface slot (`buttonStyle`, `inputStyle`, `panelStyle`, `popupStyle`).
+Colors, borders, and corner radii live in the active `Theme`. Adjust them for a subtree with `styled`, targeting the surface slot (`buttonStyle`, `inputStyle`, `panelStyle`, `windowStyle`, `popupStyle`). Check `references/styling.md` for the full widget-to-surface matrix and eight surface routing traps.
 
 | CSS | nano-ui |
 | --- | --- |
@@ -292,7 +292,7 @@ loginForm f =
     when (clicked || respSubmitted pass) (signIn f)
 ```
 
-`Login` is a record of `Var`s allocated at setup, with `readVar` placed below the input that edits it.
+`Login` is a record of `Var`s allocated at setup, with `readVar` placed below the input that edits it. Dot access (`f.user`) uses `OverloadedRecordDot`; without that extension, use ordinary field accessors (`loginUser f`).
 
 ### Badge pinned to a button
 
@@ -321,12 +321,12 @@ Alignment chooses the anchor corner (`alignEnd . alignTop` is top-right), and `p
 
 ```haskell
 details :: Text -> NanoUI () -> NanoUI ()
-details title body = column $ do
+details title body = do
   open <- useVar False
-  isOpen <- readVar open
-  whenM (button ((if isOpen then "v " else "> ") <> title)) (modifyVar open not)
-  scope (when isOpen body)
+  collapsing title open body
 ```
+
+`collapsing` wraps its open body in `scope` automatically. If you roll a custom toggle header instead of `collapsing`, wrap the conditional body in `scope (when isOpen body)`.
 
 ### Hyperlinks
 

@@ -1,6 +1,6 @@
 # Recurring bugs and their fixes
 
-Issues that came up repeatedly in real `nano-ui` apps: `ned` (a vim-like editor), `stronghead` (a GHC profiling and diagnostics GUI), and `winget-gui` (a Windows package manager front end). Scan here first when debugging a visual or input symptom.
+Issues that came up repeatedly in real `nano-ui` apps: `ned` (a vim-like editor), `stronghead` (a GHC profiling and diagnostics GUI), and `winget-gui` (a Windows package manager front end). Scan here first when debugging a visual or input symptom. For widget-to-surface styling traps (checkboxes, `select` vs `comboBox`, `scrollWith grow`, `callout`, `toggleButton`, `tabs`), see `references/styling.md`.
 
 | Symptom | Section |
 | --- | --- |
@@ -14,17 +14,19 @@ Issues that came up repeatedly in real `nano-ui` apps: `ned` (a vim-like editor)
 | List content slides under the scrollbar | Scroll details |
 | Ctrl+A fires while typing in a text field | Input ordering and focus |
 | Escape stops working while a field is focused | Input ordering and focus |
+| Newly revealed text input does not receive focus | Input ordering and focus |
 | Typed keys never reach a custom widget | Input ordering and focus |
+| UI stutters when a background task finishes | Background work and laziness |
 | SVG clip paths collide on one page | SVG export (`nano-ui-svg`) |
 
 ## Layout shifting and jitter
 
-- **Changing labels push siblings around every frame.** Counters (`9 -> 10 -> 100`), timers, and byte totals change natural width as digits change, reflowing the row on every tick. Pin them to the width of their widest value (`stronghead` uses `paneMetaWith (fixedW 32) (fmtInt nMarkers)`).
-- **One wide cell makes a scrolling list scroll horizontally**, with the horizontal bar popping in and out as wide rows enter and leave view. Give the cell `fillW` so it truncates with `...` instead of widening the column (from `winget-gui`):
+- **Changing labels push siblings around every frame.** Counters (`9 -> 10 -> 100`), timers, and byte totals change natural width as digits change, reflowing the row on every tick. Pin them to the width of their widest value (`fixedW 48 . fontTabular`).
+- **One wide cell makes a scrolling list scroll horizontally**, with the horizontal bar popping in and out as wide rows enter and leave view. Give the cell `fillW . singleLine` so it truncates with `...` instead of widening the column (from `winget-gui`):
 
   ```haskell
-  -- In a row, a label narrower than its text truncates with "..." rather than wrapping.
-  nameLine f = rowWith (fillW . tight) . labelWith (fillW . f)
+  -- Inside a row or column, fillW . singleLine truncates overflow with "..." instead of widening.
+  nameLine f = rowWith (fillW . tight) . labelWith (fillW . singleLine . f)
   ```
 
 - **A dropdown clips its longest option.** Hardcoding a guessed width breaks on long labels (`"Unknown disk · 113 apps · 9.24 GB"`). Measure all options with the font and add room for padding and the dropdown chevron: `widths <- mapM (lineWidthUi fm) options`, then `fixedW (maximum (0 : widths) + 56)`.
@@ -33,10 +35,11 @@ Issues that came up repeatedly in real `nano-ui` apps: `ned` (a vim-like editor)
 
 ## Double borders and boxes in boxes
 
-Padded containers paint the panel color, and `scrollArea`, `panel`, and `card` each draw their own background, border, and radius. Nesting them inside popups, dialogs, or panes produces concentric boxes.
+Padded containers paint the panel color, and bounded `scrollWith`, `panel`, `table`, and `card` each draw their own background, border, and radius. Nesting them inside popups, dialogs, or panes produces concentric boxes.
 
-- If a `scrollArea` inside a popup shows a recessed bordered well, give the outer popup `padAll 0`, move padding onto the inner `columnWith (fillW . padAll 12 ...)`, and make the scroller borderless so only one level owns the chrome (`stronghead`). Similarly, `winget-gui` matches `themeFloatingWindow` and `themePopup` to the panel surface so padded dialog bodies do not show an inner frame.
-- Strip chrome from an inner scroll well with `styled (inputStyle (background colorTransparent . borderWidth 0)) ...`.
+- Set `scrollBare = True` in `defaultScrollConfig` for embedded scrollers, and `tableBare = True` in `defaultTableConfig` for embedded tables so only the enclosing pane or dialog owns the border.
+- If a bounded scroller inside a popup shows a recessed bordered well, give the outer popup `padAll 0`, move padding onto the inner `columnWith (fillW . padAll 12 ...)`, and set `scrollBare = True` (or strip the well with `styled (inputStyle (background colorTransparent . borderWidth 0))`).
+- Match `themeFloatingWindow` and `themePopup` to `themePanel` so padded dialog bodies do not show an inner frame.
 - Between adjacent chrome regions, draw a single `separator` in the parent instead of adjacent bottom and top borders.
 
 ## Text metrics and the pixel grid
@@ -64,10 +67,24 @@ Padded containers paint the panel color, and `scrollArea`, `panel`, and `card` e
 
 ## Input ordering and focus
 
-- **Run focus queries at the end of the view.** The node arena clears before the view runs, so calling `isFocused` at the top always returns `False` (in `winget-gui`, that caused Ctrl+A and Delete to fire while typing in the search box). Move focus checks and focus-dependent shortcuts below the widgets.
-- **Keep Escape separate from text-editing guards.** Built-in text inputs leave Escape unclaimed. Sharing an "a field is focused" guard between Ctrl+A, Delete, and Escape stops Escape from clearing selections while a field has focus.
+- **Run focus queries at the end of the view.** The node arena clears before the view runs, so calling `isFocused` at the top always returns `False` (in `winget-gui`, that caused Ctrl+A and Delete to fire while typing in the search box). Move focus checks and focus-dependent shortcuts below all widgets and overlays.
+- **Keep Escape separate from text-editing guards.** Built-in text inputs leave Escape unclaimed. Sharing an "a field is focused" guard between Ctrl+A, Delete, and Escape stops Escape from clearing selections or closing panels while typing; use `takeEscape` for Escape handlers.
+- **Focusing a widget not yet declared in the current pass silently does nothing.** `requestFocus` resolves only against widgets declared during the current pass. When clicking a button reveals a new input on the next pass, store a `focusPending` `Var Bool` and call `requestFocus` on the pass that actually declares the input:
+
+  ```haskell
+  scope $ when showField $ do
+    fieldR <- textInput' draft
+    whenM (readVar focusPending) $ do
+      requestFocus (respId fieldR)
+      writeVar focusPending False
+  ```
+
 - **Call `useInputMethod` every focused frame for custom widgets reading `inputChars`.** Backends only enable OS text input when `useInputMethod` is active. Even non-editor widgets (like `ned`'s file tree accepting `j`/`k` as typed characters) need it to receive characters.
 - **Preserve a text drag's anchor from the initial mouse press** instead of recomputing it from the current selection each frame; otherwise dragging slowly leftward drags the anchor along and never selects past one character (`ned`).
+
+## Background work and laziness
+
+- **Worker results forced only to WHNF evaluate on the UI thread.** `useTask` and `useStream` deliver whatever thunk the worker returned. Returning a lazy filtered list, parsed document, or map runs the heavy computation on the display thread the first time the view reads it, causing a frame hitch. Force list spines or full values (`length xs \`seq\``, `Control.DeepSeq.force`, or strict fields) inside the worker action before returning.
 
 ## SVG export (`nano-ui-svg`)
 
