@@ -86,7 +86,7 @@ custom drawing, and backend helpers live in dedicated modules:
 
 | Symbols | 0.2 module |
 | --- | --- |
-| Built-in themes (`tomorrowNightMinDarkTheme`, `nordTheme`, ...) | `NanoUI.Themes` |
+| Built-in themes (`tomorrowNightMinDarkTheme`, `tomorrowMinLightTheme`, `tomorrowMidnightMinDarkTheme`) | `NanoUI.Themes` |
 | `paneGrid`, `GridNode`, `PaneGridConfig`, `PaneGridCtx`, `PaneDropLocation`, `paneDragHandle` | `NanoUI.Widgets.PaneGrid` |
 | `customWidget`, `CustomWidgetSpec`, `defaultCustomWidgetSpec`, `DrawOp`, `KeyClaim`, `runCanvasFor`, `bindVar` | `NanoUI.Widgets.Custom` |
 | `captionButtons`, `dragSpans`, `windowFrame`, `WindowFrame` | `NanoUI.Chrome` |
@@ -133,7 +133,7 @@ directly to widget config layout fields without applying `defaultLayout`.
 | `widgetCursor :: CustomDrawContext -> UiCursorKind` | `widgetCursor :: CustomDrawContext -> Rect -> V2 -> UiCursorKind` |
 | `parseSvg :: Text -> Either Text Svg` | `parseSvg :: ByteString -> Either Text Svg` (UTF-8) |
 | `Theme { ... }` record construction | Update `defaultTheme { ... }` or `defaultLightTheme { ... }` (`themePage`, `themePopup`, `themeSuccess`, `themeWarning`, `themeDanger` were added) |
-| `Style { ... }` record construction | Update `defaultStyle` or an existing theme style (`styleBorderSides` was added) |
+| `Style { ... }` record construction | Update an existing theme style such as `themePanel defaultTheme` (`styleBorderSides` was added) |
 | `TextFont` positional construction | Gained a trailing `Bool` field (`textFontTabular`, pass `False` for proportional digits) |
 | `foldInputKeys` / `inputKeysElem` from `NanoUI` | Import from `NanoUI.Input` |
 | `nextId` from `NanoUI` | Import from `NanoUI.Monad` |

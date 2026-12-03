@@ -1,6 +1,6 @@
 # nano-ui-sdl-web
 
-Browser backend for [nano-ui](https://github.com/goolord/nano-ui), targeting GHC's WebAssembly backend. Text shaping uses the same SDL3_ttf engine as [nano-ui-sdl](../nano-ui-sdl): HarfBuzz shapes lines, FreeType rasterizes glyphs into an in-memory texture atlas, and WebGL2 renders the frame's triangles with matching alpha blending and linear filtering.
+Browser backend for [nano-ui](https://github.com/goolord/nano-ui), targeting GHC's WebAssembly backend. Text shaping uses the same SDL3_ttf engine as [nano-ui-sdl](https://hackage.haskell.org/package/nano-ui-sdl): HarfBuzz shapes lines, FreeType rasterizes glyphs into an in-memory texture atlas, and WebGL2 renders the frame's triangles with matching alpha blending and linear filtering.
 
 ```haskell
 {-# LANGUAGE CPP, OverloadedStrings #-}

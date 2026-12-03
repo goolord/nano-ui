@@ -498,7 +498,7 @@ test-suite nano-ui-demo-test
         nano-ui-demo:demo-common,
         nano-ui-demo:demo-view,
         nano-ui-sdl ^>=0.2,
-        sdl3-bindgen-sys >=0.0.0.2 && <0.0.2,
+        sdl3-bindgen-sys >=0.0.1.0 && <0.0.2,
         text ^>=2.1
     -- A console program, as the executables are: a Windows GUI program
     -- drops the message of the check that failed.

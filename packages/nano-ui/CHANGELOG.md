@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0.0 -- Unreleased
+## 0.2.0.0 -- 2026-12-02
 
 See the [0.1 to 0.2 migration guide](https://goolord.github.io/nano-ui/book/getting-started/migrating-0.2.html)
 for a complete table of renamed and moved symbols.
@@ -98,8 +98,8 @@ for a complete table of renamed and moved symbols.
 - **Layout and responsive primitives:** `Flow` (`Line`, `Wrap`, `Layered`),
   `layers`, `wrap`, `lineGap`, `lineAlign`, `pinAt`, `aspect`, `ItemsAlign`
   (`itemsStart`, `itemsCenter`, `itemsEnd`, `itemsBaseline`, `itemsStretch`),
-  `Justify` (`justifyStart`, `justifyCenter`, `justifyEnd`, `justifyBetween`,
-  `justifyAround`), `PointerMode` (`PointerAuto`, `PointerBlock`,
+  `Justify` (`justifyStart`, `justifyCenter`, `justifyEnd`, `justifyBetween`),
+  `PointerMode` (`PointerAuto`, `PointerBlock`,
   `PointerPass`), `withContainerSize`, `withContainerWidth`,
   `withContainerQuery`, `responsiveIn`, `responsiveRowColIn`, `clipBox`,
   `spacerW`, `spacerH`, `singleLine`, `fontTabular`, `fontProportional`, and

@@ -36,7 +36,7 @@ Prefer `RGFW` over `RGFW.Raw` unless you need an unchecked C operation that the 
 ## Linked system libraries
 
 - **Linux:** X11, Xcursor, Xrandr, Xi
-- **macOS:** Cocoa
+- **macOS:** Cocoa, CoreVideo, IOKit, OpenGL
 - **Windows:** `gdi32`, `user32`, `shell32`
 
 ## Documentation

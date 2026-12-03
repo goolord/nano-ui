@@ -536,7 +536,7 @@ import NanoUI.Path qualified as P
 
 gauge :: Float -> NanoUI Response
 gauge level =
-  canvasConfigured defaultCanvasConfig {canvasLayout = fixedWH 80 80 defaultLayout, canvasContent = contentKey [level]} $
+  canvasConfigured defaultCanvasConfig {canvasLayout = fixedWH 80 80, canvasContent = contentKey [level]} $
     \(Rect x y w h) -> do
       cdc <- drawContext
       let c = V2 (x + w / 2) (y + h / 2)

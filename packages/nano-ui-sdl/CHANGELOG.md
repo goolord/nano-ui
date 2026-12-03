@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0.0 -- Unreleased
+## 0.2.0.0 -- 2026-12-02
 
 See the [0.1 to 0.2 migration guide](https://goolord.github.io/nano-ui/book/getting-started/migrating-0.2.html)
 for upgrade examples.
@@ -72,8 +72,8 @@ for upgrade examples.
   for lines over 4096 bytes, dirty-rect CPU atlas uploads with fast resets,
   SDL 3.4 clamp texture addressing, skipping damage diffs on continuous frames,
   `Data.Acquire` session teardown, and support for GHC 9.10 through 9.14 and
-  `sdl3-bindgen-sys >=0.0.0.2 && <0.0.2`. Dropped `dir-traverse`, `hashable`,
-  and `unordered-containers`.
+  `sdl3-bindgen-sys >=0.0.1.0 && <0.0.2`. Added `vector ^>=0.13` and dropped
+  `dir-traverse`, `hashable`, and `unordered-containers`.
 
 ### Fixed
 
