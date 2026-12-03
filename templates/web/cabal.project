@@ -1,0 +1,5 @@
+packages: .
+
+-- Strip unreachable bindings from the linked .wasm module, including dependencies.
+package *
+  split-sections: True

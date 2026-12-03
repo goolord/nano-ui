@@ -70,7 +70,85 @@ The compiled output is a WebAssembly reactor module. `web/main.js` instantiates 
 
 ## Building for the browser
 
-On Linux or macOS with [ghc-wasm-meta](https://gitlab.haskell.org/haskell-wasm/ghc-wasm-meta) (default GHC 9.14 toolchain and Cabal 3.14):
+Building for WebAssembly requires Linux or macOS with [ghc-wasm-meta](https://gitlab.haskell.org/haskell-wasm/ghc-wasm-meta) (GHC 9.14 and Cabal 3.14, with `node` on `PATH` because Template Haskell embeds the bundled Inter font via Node.js).
+
+### 1. One-time WASI C libraries
+
+Because upstream SDL3 does not yet publish prebuilt `wasm32-wasi` static archives, cross-compile FreeType, HarfBuzz, SDL3, and SDL3_ttf into `~/.nano-ui-wasi` once per machine using `scripts/build-wasi-deps.sh` (shipped in `nano-ui-sdl-web`'s `data-files` and source tarball):
+
+```bash
+source ~/.ghc-wasm/env
+cabal unpack nano-ui-sdl-web
+nano-ui-sdl-web-0.2.0.0/scripts/build-wasi-deps.sh
+```
+
+`build-wasi-deps.sh` compiles those libraries with `-fPIC` (required for `ghc-wasm-meta`'s shared Template Haskell linking) and Wasm exception handling (`-mllvm -wasm-enable-sjlj`, needed by FreeType's `setjmp`), applying three small patches so SDL3 builds as a single-threaded console Unix library.
+
+### 2. Project setup
+
+To start from a ready-made project, initialize [`templates/web`](https://github.com/goolord/nano-ui/tree/main/templates/web) (`nix flake init -t github:goolord/nano-ui#web`), or configure an executable in your `.cabal` file as a reactor module exporting `nanoMain`:
+
+```cabal
+executable my-webapp
+  main-is:            Main.hs
+  default-language:   GHC2024
+  default-extensions: OverloadedStrings
+  build-depends:
+      base >=4.20 && <4.23
+    , nano-ui ^>=0.2
+    , nano-ui-sdl-web ^>=0.2
+    , text ^>=2.1
+  if arch(wasm32)
+    default-extensions: JavaScriptFFI
+    ghc-options:
+      -no-hs-main
+      -optl-mexec-model=reactor
+      "-optl-Wl,--export=hs_init,--export=nanoMain"
+```
+
+Add `split-sections: True` in `cabal.project` so the linker strips unreachable bindings across dependencies:
+
+```cabal
+package *
+  split-sections: True
+```
+
+### 3. Standard GHC wasm pipeline (bring your own HTML or JS bundler)
+
+You do not need any `nano-ui` build scripts if you use Vite, esbuild, or your own HTML page. Build the `.wasm` module and run GHC's `post-link.mjs` (which reads the JSFFI custom section before `wasm-opt` strips it):
+
+```bash
+source ~/.ghc-wasm/env
+export PKG_CONFIG_PATH=~/.nano-ui-wasi/lib/pkgconfig
+
+wasm32-wasi-cabal build -j1 my-webapp
+wasm="$(wasm32-wasi-cabal list-bin my-webapp)"
+"$(wasm32-wasi-ghc --print-libdir)/post-link.mjs" -i "$wasm" -o dist-web/ghc_wasm_jsffi.js
+wasm-opt --strip-debug -O2 "$wasm" -o dist-web/main.wasm
+```
+
+Then serve three browser assets alongside `main.wasm` and `ghc_wasm_jsffi.js`:
+
+- **`web/nano-ui-sdl-web.js`** (the WebGL2/DOM bridge, loaded before starting the Wasm module) and **`web/main.js`** (a 34-line ES module loader calling `nanoUiSdlWeb.setup(canvas)`, `WASI`, `hs_init`, and `nanoMain`). Both are installed in `nano-ui-sdl-web`'s Cabal `data-files` directory (`share/web/`).
+- **`@bjorn3/browser_wasi_shim`** (from npm, imported by `main.js` or your own loader).
+- **`fonts/inter-extended.ttf`** (from `web/fonts/`, optional if you set `webFallbackFonts = []` or supply your own font URLs).
+
+### Optional zero-config static bundle (`build-web.sh`)
+
+If you want a self-contained static directory with no JS bundler, `scripts/build-web.sh [out-dir [cabal-target]]` automates the build, `post-link.mjs`, `wasm-opt` (override flags via `WASM_OPT_FLAGS`), copying `web/` and `fonts/inter-extended.ttf`, and unpacking `@bjorn3/browser_wasi_shim`:
+
+```bash
+# In a downstream project (using the unpacked script or nano-ui-sdl-web's Cabal data-dir):
+PKG_CONFIG_PATH=~/.nano-ui-wasi/lib/pkgconfig \
+  bash path/to/nano-ui-sdl-web/scripts/build-web.sh dist-web my-webapp
+python3 -m http.server -d dist-web 8000
+```
+
+Set `CABAL_PROJECT` to pass an explicit `--project-file` to `wasm32-wasi-cabal`.
+
+### Building from the nano-ui repository
+
+Inside a checkout of `nano-ui`, `build-web.sh` automatically selects `cabal.project.wasm` and defaults to `nano-ui-sdl-web-demo` (pass `nano-ui-demo:exe:nano-ui-web-sampler` for the full sampler):
 
 ```bash
 source ~/.ghc-wasm/env
@@ -79,11 +157,7 @@ PKG_CONFIG_PATH=~/.nano-ui-wasi/lib/pkgconfig packages/nano-ui-sdl-web/scripts/b
 python3 -m http.server -d dist-web 8000
 ```
 
-`build-wasi-deps.sh` cross-compiles FreeType, HarfBuzz, SDL3, and SDL3_ttf into `~/.nano-ui-wasi` with `-fPIC` (required for ghc-wasm-meta's shared Template Haskell linking) and Wasm exception handling (`-mllvm -wasm-enable-sjlj`, needed by FreeType's `setjmp`). Because SDL3 does not yet have a dedicated WASI target, the script patches three spots in SDL so it compiles as a single-threaded console Unix build.
-
-`build-web.sh [out-dir [cabal-target]]` compiles the target with `cabal.project.wasm` (defaulting to `nano-ui-sdl-web-demo`; pass `nano-ui-demo:exe:nano-ui-web-sampler` for the full sampler), optimizes the Wasm binary with `wasm-opt -O2` (override via `WASM_OPT_FLAGS`), and writes the HTML page, JS runtime, `main.wasm`, JSFFI glue, and [browser_wasi_shim](https://github.com/bjorn3/browser_wasi_shim) into `out-dir` (`dist-web/` by default). `cabal.project.wasm` enables `split-sections` so unused code strips out at link time; in the landing demo, roughly 2 MB of the binary is C libraries (FreeType, HarfBuzz, SDL, SDL_ttf, RTS, libc) and the rest is Haskell. Make sure `node` is on `PATH`, since Template Haskell embeds the bundled Inter font via Node.js.
-
-Verify a built directory in headless Chromium with `scripts/smoke-test.cjs <dir> <x> <y>`, which checks that the app updates the document title, renders text, and redraws after a click with zero console errors. CI runs this pipeline in `.github/workflows/web.yml` and publishes the output to GitHub Pages.
+In the landing demo, roughly 2 MB of the linked binary is C libraries (FreeType, HarfBuzz, SDL, SDL_ttf, RTS, libc) and the rest is Haskell. Verify a built directory in headless Chromium with `scripts/smoke-test.cjs <dir> <x> <y>`, which checks that the app updates the document title, renders text, and redraws after a click with zero console errors. CI runs this pipeline in `.github/workflows/web.yml` and publishes the output to GitHub Pages.
 
 ## Building and testing natively
 

@@ -1,0 +1,24 @@
+cabal-version:      3.4
+name:               my-app
+version:            0.1.0.0
+synopsis:           Starter browser application using nano-ui and nano-ui-sdl-web
+license:            MIT
+build-type:         Simple
+
+executable my-app
+    main-is:            Main.hs
+    hs-source-dirs:     app
+    default-language:   GHC2024
+    default-extensions: OverloadedStrings
+    ghc-options:        -Wall
+    build-depends:
+        base >=4.20 && <4.23,
+        nano-ui ^>=0.2,
+        nano-ui-sdl-web ^>=0.2,
+        text ^>=2.1
+    if arch(wasm32)
+        default-extensions: JavaScriptFFI
+        ghc-options:
+            -no-hs-main
+            -optl-mexec-model=reactor
+            "-optl-Wl,--export=hs_init,--export=nanoMain"

@@ -23,14 +23,17 @@ extra-doc-files:
     CHANGELOG.md
     README.md
 
-extra-source-files:
-    cbits/*.h
+data-files:
+    LICENSE-Inter
     web/*.js
     web/*.html
     web/*.svg
+    web/fonts/*.ttf
     scripts/*.sh
     scripts/*.cjs
-    web/fonts/*.ttf
+
+extra-source-files:
+    cbits/*.h
 
 source-repository head
     type:     git

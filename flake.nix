@@ -30,6 +30,10 @@
           path = ./templates/rgfw;
           description = "nano-ui desktop app with the RGFW + OpenGL backend (no SDL3 required)";
         };
+        web = {
+          path = ./templates/web;
+          description = "nano-ui browser app with the WebAssembly + WebGL2 backend (nano-ui-sdl-web)";
+        };
       };
 
       perSystem = { config, pkgs, ... }: {

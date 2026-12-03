@@ -13,11 +13,12 @@ You will need:
 
 ### Starter templates
 
-The repository ships two minimal starter projects under [`templates/sdl`](https://github.com/goolord/nano-ui/tree/main/templates/sdl) and [`templates/rgfw`](https://github.com/goolord/nano-ui/tree/main/templates/rgfw). With Nix flakes:
+The repository ships three minimal starter projects under [`templates/sdl`](https://github.com/goolord/nano-ui/tree/main/templates/sdl), [`templates/rgfw`](https://github.com/goolord/nano-ui/tree/main/templates/rgfw), and [`templates/web`](https://github.com/goolord/nano-ui/tree/main/templates/web). With Nix flakes:
 
 ```sh
 nix flake init -t github:goolord/nano-ui#sdl   # full SDL3 desktop app
 nix flake init -t github:goolord/nano-ui#rgfw  # zero-SDL RGFW starter
+nix flake init -t github:goolord/nano-ui#web   # browser WebAssembly starter
 ```
 
 ### Nix (Linux and macOS)

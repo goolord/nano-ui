@@ -8,5 +8,5 @@ Initial release.
 - Supports `WebFontInstalled`, `WebFontUrl`, `WebFontSearch` (with optional Fontsource loading), runtime font switching (`setSdlWebUiFont`), and extended fallback fonts (`webFallbackFonts`).
 - Browser file dialogs (`openWebFiles`, `openWebFolder`, `saveWebFile`) returning `WebFile` names and bytes.
 - `requestAnimationFrame`-paced animation frames, viewport-aware wake pausing, pointer capture/touch handling, and `askSdlWebDebug` / `SdlWebDebugSnapshot` telemetry (`formatFpsRows`, `formatDrawRows`, `formatExplainRows`).
-- Includes the browser loader (`web/`), `scripts/build-wasi-deps.sh`, `scripts/build-web.sh`, and headless Chromium smoke testing (`scripts/smoke-test.cjs`).
+- Installs the browser loader (`web/`), `LICENSE-Inter`, `scripts/build-wasi-deps.sh`, optional static bundler `scripts/build-web.sh` (works both in downstream projects and in the repository), and headless Chromium smoke test (`scripts/smoke-test.cjs`) as Cabal `data-files`.
 - Builds with GHC 9.10 through 9.14 (`base >=4.20 && <4.23`).
