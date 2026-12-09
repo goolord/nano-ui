@@ -73,6 +73,7 @@ library
         NanoUI.Sdl.Internal.Input
         NanoUI.Sdl.Internal.NanoUIFont
         NanoUI.Sdl.Internal.Render
+        NanoUI.Sdl.Internal.Url
         NanoUI.Sdl.Internal.Window
     other-modules:
         NanoUI.Sdl.Internal.Session
@@ -92,7 +93,6 @@ library
         NanoUI.Sdl.Internal.TargetPool
         NanoUI.Sdl.Internal.Font
         NanoUI.Sdl.Internal.Font.Search
-        NanoUI.Sdl.Internal.Url
         NanoUI.Sdl.Internal.WindowOptions
     build-depends:
         base >=4.20 && <4.23,

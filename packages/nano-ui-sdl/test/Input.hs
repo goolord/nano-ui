@@ -26,6 +26,7 @@ import SDL3.Sys.Bindgen.Keycode
 import SDL3.Sys.Bindgen.Mouse (sDL_BUTTON_MIDDLE, sDL_BUTTON_X1, sDL_BUTTON_X2)
 import SDL3.Sys.Events (pushEvent)
 import "nano-ui-sdl" NanoUI.Sdl.Internal.Input (SdlEvent (..), applyEvent, pollEvents, sdlKey)
+import "nano-ui-sdl" NanoUI.Sdl.Internal.Url (encodeUrl, stripFileFragment)
 
 checks :: String -> [(String, Bool)] -> IO ()
 checks what cs = do
@@ -74,6 +75,14 @@ inputChecks = do
       , inputChars typed == "X" && inputModifiers typed == shift
       )
     , ("a click keeps the modifiers of the keys before it", inputModifiers ctrlClick == ctrl)
+    ]
+  checks "URL encoding"
+    [ ("plain https URL is unchanged", encodeUrl "https://hackage.haskell.org/package/text/docs/Data-Text.html#v:pack" == "https://hackage.haskell.org/package/text/docs/Data-Text.html#v:pack")
+    , ("HLS operator fragments are percent-encoded", encodeUrl "https://hackage.haskell.org/docs/Prelude.html#v:<$>" == "https://hackage.haskell.org/docs/Prelude.html#v:%3C$%3E")
+    , ("brackets outside authority are encoded, IPv6 brackets kept", encodeUrl "http://[::1]:8080/docs#v:[]" == "http://[::1]:8080/docs#v:%5B%5D")
+    , ("existing percent-escapes are preserved while bare % is encoded", encodeUrl "file:///Users/a%20b/100%25/50% done.html" == "file:///Users/a%20b/100%25/50%25%20done.html")
+    , ("stripFileFragment strips file:// fragments", stripFileFragment "file:///Users/a/Data-Text.html#v:pack" == Just "file:///Users/a/Data-Text.html")
+    , ("stripFileFragment leaves https:// and fragmentless file:// alone", stripFileFragment "https://example.com/#top" == Nothing && stripFileFragment "file:///Users/a/Data-Text.html" == Nothing)
     ]
 
 -- | Push a raw SDL event and return what the backend decodes from the queue.
