@@ -273,8 +273,9 @@ windowCaptionWith opts taken = do
     -- modal), where they were last frame like the buttons: a press on one
     -- is the panel's, not a drag of the window.
     floats <- getsOverlay ctx (IM.elems . osPrevFloatingRects)
+    (decorations, _) <- readIORef (chromeDecorations (sdlChromeState env))
     let immovable = maxed || fullscreen || not (hasFlag SDL.SDL_WINDOW_RESIZABLE flags)
-    when (hasFlag SDL.SDL_WINDOW_BORDERLESS flags) $
+    when (decorations /= DecorationsFull || hasFlag SDL.SDL_WINDOW_BORDERLESS flags) $
       setViewChrome
         env
         WindowChrome

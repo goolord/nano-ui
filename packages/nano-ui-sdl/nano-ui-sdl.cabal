@@ -110,10 +110,13 @@ library
         sdl3-bindgen-sys >=0.0.1.0 && <0.0.2,
         text >=2.1.2 && <2.2
     hs-source-dirs:   lib
-    -- The frame and drop shadow under a window with no title bar are DWM's;
-    -- see "NanoUI.Sdl.Internal.Frame".
+    -- Platform native frame support for DecorationsFrame: DWM on Windows and
+    -- the Objective-C runtime for AppKit NSWindow styling on macOS; see
+    -- "NanoUI.Sdl.Internal.Frame".
     if os(windows)
         extra-libraries: dwmapi, user32
+    elif os(osx)
+        extra-libraries: objc
     if !flag(sdl)
         buildable: False
     if flag(sdl)

@@ -1,23 +1,33 @@
-/* Win32 window subclass for live-resize smoothness and optional native sizing
- * frame on windows that draw their own chrome.
+/* Native window-frame helpers for windows that draw their own chrome.
  *
- * Every Windows window installs this procedure so WM_WINDOWPOSCHANGING sets
- * SWP_NOCOPYBITS on size changes (stopping Windows from BitBlt-shifting stale
- * client pixels to the new top-left corner during border drags), WM_ERASEBKGND
- * suppresses GDI background flashes, and WM_ENTERSIZEMOVE / WM_EXITSIZEMOVE
- * track active modal resize drags so retained textures do not shrink mid-drag.
+ * Windows (_WIN32):
+ *   Every Windows window installs a Win32 subclass so WM_WINDOWPOSCHANGING
+ *   sets SWP_NOCOPYBITS on size changes (stopping Windows from BitBlt-shifting
+ *   stale client pixels to the new top-left corner during border drags),
+ *   WM_ERASEBKGND suppresses GDI background flashes, and WM_ENTERSIZEMOVE /
+ *   WM_EXITSIZEMOVE track active modal resize drags so retained textures do
+ *   not shrink mid-drag.
  *
- * When DecorationsFrame is enabled on a borderless resizable window, the same
- * procedure answers WM_NCCALCSIZE with the sizing frame left outside the client
- * area, restoring the invisible outer resize border and DWM drop shadow without
- * shrinking the client area (the outer window rectangle is expanded instead).
+ *   When DecorationsFrame is enabled on a borderless resizable window, the
+ *   same procedure answers WM_NCCALCSIZE with the sizing frame left outside
+ *   the client area, restoring the invisible outer resize border and DWM drop
+ *   shadow without shrinking the client area (the outer window rectangle is
+ *   expanded instead).
  *
- * The window procedure is here rather than in Haskell because Windows calls
- * it from inside SetWindowPos, DefWindowProc and the modal loop a border
- * drag runs in, and a Haskell callback reached that way re-enters the
- * runtime from a foreign call that is already running.
+ *   The window procedure is here rather than in Haskell because Windows calls
+ *   it from inside SetWindowPos, DefWindowProc and the modal loop a border
+ *   drag runs in, and a Haskell callback reached that way re-enters the
+ *   runtime from a foreign call that is already running.
  *
- * Only Windows has any of this; the Haskell side does not call in elsewhere.
+ * macOS (__APPLE__):
+ *   SDL_WINDOW_BORDERLESS strips NSWindowStyleMaskTitled and
+ *   NSWindowStyleMaskClosable, which makes AppKit report AXSubrole=AXUnknown
+ *   and omit AXFullScreenButton, so tiling window managers such as AeroSpace
+ *   classify the window as an unmanaged popup or floating dialog. For
+ *   DecorationsFrame, macOS instead keeps a titled NSWindow, adds
+ *   NSWindowStyleMaskFullSizeContentView, makes the title bar transparent,
+ *   and visually hides the title, traffic-light buttons, and title-bar
+ *   container while leaving the buttons enabled in Accessibility.
  */
 
 #ifdef _WIN32
@@ -235,6 +245,281 @@ void nano_ui_native_frame_outset(void *window, int *across, int *down)
     }
     nano_ui_frame_metrics(hwnd, across, down);
     *across *= 2;
+}
+
+#elif defined(__APPLE__)
+
+#include <SDL3/SDL.h>
+#include <objc/message.h>
+#include <objc/objc.h>
+#include <objc/runtime.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <string.h>
+
+/* AppKit constants from <AppKit/NSWindow.h>. Keeping this file plain C avoids
+ * Objective-C compiler driver quirks in Cabal/GHC while calling AppKit through
+ * the Objective-C runtime. Every objc_msgSend call below returns a scalar or
+ * pointer (never a struct), so the calling convention matches on both arm64
+ * and x86_64. */
+static const unsigned long NANO_NS_STYLE_FULL_SCREEN            = 1UL << 14;
+static const unsigned long NANO_NS_STYLE_FULL_SIZE_CONTENT_VIEW = 1UL << 15;
+static const long          NANO_NS_TITLE_VISIBLE                = 0;
+static const long          NANO_NS_TITLE_HIDDEN                 = 1;
+static const unsigned long NANO_NS_BUTTON_CLOSE                 = 0;
+static const unsigned long NANO_NS_BUTTON_MINIATURIZE           = 1;
+static const unsigned long NANO_NS_BUTTON_ZOOM                  = 2;
+
+static char kNanoUiMacNativeFrameKey;
+
+static id nano_ui_msg_id(id obj, const char *sel)
+{
+    return ((id (*)(id, SEL))objc_msgSend)(obj, sel_registerName(sel));
+}
+
+static void nano_ui_msg_void(id obj, const char *sel)
+{
+    ((void (*)(id, SEL))objc_msgSend)(obj, sel_registerName(sel));
+}
+
+static BOOL nano_ui_msg_bool(id obj, const char *sel)
+{
+    return ((BOOL (*)(id, SEL))objc_msgSend)(obj, sel_registerName(sel));
+}
+
+static unsigned long nano_ui_msg_ulong(id obj, const char *sel)
+{
+    return ((unsigned long (*)(id, SEL))objc_msgSend)(obj, sel_registerName(sel));
+}
+
+static long nano_ui_msg_long(id obj, const char *sel)
+{
+    return ((long (*)(id, SEL))objc_msgSend)(obj, sel_registerName(sel));
+}
+
+static void nano_ui_msg_void_id(id obj, const char *sel, id arg)
+{
+    ((void (*)(id, SEL, id))objc_msgSend)(obj, sel_registerName(sel), arg);
+}
+
+static void nano_ui_msg_void_bool(id obj, const char *sel, BOOL arg)
+{
+    ((void (*)(id, SEL, BOOL))objc_msgSend)(obj, sel_registerName(sel), arg);
+}
+
+static void nano_ui_msg_void_ulong(id obj, const char *sel, unsigned long arg)
+{
+    ((void (*)(id, SEL, unsigned long))objc_msgSend)(obj, sel_registerName(sel), arg);
+}
+
+static void nano_ui_msg_void_long(id obj, const char *sel, long arg)
+{
+    ((void (*)(id, SEL, long))objc_msgSend)(obj, sel_registerName(sel), arg);
+}
+
+static id nano_ui_msg_id_ulong(id obj, const char *sel, unsigned long arg)
+{
+    return ((id (*)(id, SEL, unsigned long))objc_msgSend)(obj, sel_registerName(sel), arg);
+}
+
+static id nano_ui_push_pool(void)
+{
+    Class cls = objc_getClass("NSAutoreleasePool");
+    if (!cls) {
+        return (id)NULL;
+    }
+    id alloced = ((id (*)(Class, SEL))objc_msgSend)(cls, sel_registerName("alloc"));
+    return alloced ? nano_ui_msg_id(alloced, "init") : (id)NULL;
+}
+
+static void nano_ui_pop_pool(id pool)
+{
+    if (pool) {
+        nano_ui_msg_void(pool, "drain");
+    }
+}
+
+static id nano_ui_cocoa_window(SDL_Window *window)
+{
+    if (!window) {
+        return (id)NULL;
+    }
+    SDL_PropertiesID props = SDL_GetWindowProperties(window);
+    if (!props) {
+        return (id)NULL;
+    }
+    return (id)SDL_GetPointerProperty(props, SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, NULL);
+}
+
+/* Matches SDL's SetWindowStyle() in SDL_cocoawindow.m: -[NSWindow setStyleMask:]
+ * disrupts contentView.nextResponder (SDL's SDL3Cocoa_WindowListener) and
+ * clears the window title, so preserve and restore both. */
+static void nano_ui_set_style_mask(SDL_Window *window, id nswindow, unsigned long style)
+{
+    id content_view = nano_ui_msg_id(nswindow, "contentView");
+    id next_responder = content_view ? nano_ui_msg_id(content_view, "nextResponder") : (id)NULL;
+    if (next_responder) {
+        (void)nano_ui_msg_id(next_responder, "retain");
+        nano_ui_msg_void_id(content_view, "setNextResponder:", (id)NULL);
+    }
+
+    nano_ui_msg_void_ulong(nswindow, "setStyleMask:", style);
+
+    if (content_view && next_responder) {
+        if (nano_ui_msg_id(content_view, "nextResponder") != next_responder) {
+            nano_ui_msg_void_id(content_view, "setNextResponder:", next_responder);
+        }
+        nano_ui_msg_void(next_responder, "release");
+    }
+
+    /* SDL_SetWindowTitle short-circuits when the string matches window->title,
+     * so restore the title directly on the NSWindow. */
+    const char *title = SDL_GetWindowTitle(window);
+    if (title) {
+        Class nsstring_cls = objc_getClass("NSString");
+        if (nsstring_cls) {
+            id alloced = ((id (*)(Class, SEL))objc_msgSend)(nsstring_cls, sel_registerName("alloc"));
+            id nsstr = alloced
+                ? ((id (*)(id, SEL, const char *))objc_msgSend)(alloced, sel_registerName("initWithUTF8String:"), title)
+                : (id)NULL;
+            if (nsstr) {
+                nano_ui_msg_void_id(nswindow, "setTitle:", nsstr);
+                nano_ui_msg_void(nsstr, "release");
+            }
+        }
+    }
+}
+
+/* Walk up from the standard close button to AppKit's NSTitlebarContainerView,
+ * stopping before NSThemeFrame (contentView.superview) so we never hide the
+ * root frame view even if AppKit changes intermediate nesting. */
+static id nano_ui_titlebar_container(id nswindow)
+{
+    id close_btn = nano_ui_msg_id_ulong(nswindow, "standardWindowButton:", NANO_NS_BUTTON_CLOSE);
+    if (!close_btn) {
+        return (id)NULL;
+    }
+    id content_view = nano_ui_msg_id(nswindow, "contentView");
+    id theme_frame = content_view ? nano_ui_msg_id(content_view, "superview") : (id)NULL;
+    id view = nano_ui_msg_id(close_btn, "superview");
+    while (view && view != theme_frame) {
+        const char *cls_name = object_getClassName(view);
+        if (cls_name && strcmp(cls_name, "NSTitlebarContainerView") == 0) {
+            return view;
+        }
+        view = nano_ui_msg_id(view, "superview");
+    }
+    return (id)NULL;
+}
+
+static void nano_ui_apply_titlebar_hidden(id nswindow, BOOL hidden)
+{
+    static const unsigned long buttons[3] = {
+        NANO_NS_BUTTON_CLOSE,
+        NANO_NS_BUTTON_MINIATURIZE,
+        NANO_NS_BUTTON_ZOOM,
+    };
+
+    if (nano_ui_msg_bool(nswindow, "titlebarAppearsTransparent") != hidden) {
+        nano_ui_msg_void_bool(nswindow, "setTitlebarAppearsTransparent:", hidden);
+    }
+    long want_vis = hidden ? NANO_NS_TITLE_HIDDEN : NANO_NS_TITLE_VISIBLE;
+    if (nano_ui_msg_long(nswindow, "titleVisibility") != want_vis) {
+        nano_ui_msg_void_long(nswindow, "setTitleVisibility:", want_vis);
+    }
+    /* Hide the traffic-light buttons visually without disabling them: keeping
+     * AXFullScreenButton enabled lets macOS tiling window managers (such as
+     * AeroSpace) classify the window as a regular tileable window instead of a
+     * floating dialog. */
+    for (int i = 0; i < 3; i++) {
+        id btn = nano_ui_msg_id_ulong(nswindow, "standardWindowButton:", buttons[i]);
+        if (btn && nano_ui_msg_bool(btn, "isHidden") != hidden) {
+            nano_ui_msg_void_bool(btn, "setHidden:", hidden);
+        }
+    }
+    /* Hide NSTitlebarContainerView so the invisible 28 pt title bar strip does
+     * not intercept clicks or drags aimed at the view's own title bar. */
+    id container = nano_ui_titlebar_container(nswindow);
+    if (container && nano_ui_msg_bool(container, "isHidden") != hidden) {
+        nano_ui_msg_void_bool(container, "setHidden:", hidden);
+    }
+}
+
+void nano_ui_set_macos_frame(SDL_Window *window, int on)
+{
+    id nswindow = nano_ui_cocoa_window(window);
+    if (!nswindow) {
+        return;
+    }
+    id pool = nano_ui_push_pool();
+
+    int was_on = objc_getAssociatedObject(nswindow, &kNanoUiMacNativeFrameKey) != (id)NULL;
+    if (on) {
+        objc_setAssociatedObject(nswindow, &kNanoUiMacNativeFrameKey, nswindow, OBJC_ASSOCIATION_ASSIGN);
+        SDL_WindowFlags flags = SDL_GetWindowFlags(window);
+        unsigned long style = nano_ui_msg_ulong(nswindow, "styleMask");
+        if (!(flags & SDL_WINDOW_FULLSCREEN) && !(style & NANO_NS_STYLE_FULL_SCREEN)) {
+            int w = 0;
+            int h = 0;
+            bool have_size = !(flags & SDL_WINDOW_MAXIMIZED) && SDL_GetWindowSize(window, &w, &h) && w > 0 && h > 0;
+            if (!(style & NANO_NS_STYLE_FULL_SIZE_CONTENT_VIEW)) {
+                nano_ui_set_style_mask(window, nswindow, style | NANO_NS_STYLE_FULL_SIZE_CONTENT_VIEW);
+                if (have_size) {
+                    SDL_SetWindowSize(window, w, h);
+                }
+            }
+            nano_ui_apply_titlebar_hidden(nswindow, YES);
+        }
+    } else if (was_on) {
+        objc_setAssociatedObject(nswindow, &kNanoUiMacNativeFrameKey, (id)NULL, OBJC_ASSOCIATION_ASSIGN);
+        SDL_WindowFlags flags = SDL_GetWindowFlags(window);
+        unsigned long style = nano_ui_msg_ulong(nswindow, "styleMask");
+        if (!(flags & SDL_WINDOW_FULLSCREEN) && !(style & NANO_NS_STYLE_FULL_SCREEN)) {
+            int w = 0;
+            int h = 0;
+            bool have_size = !(flags & SDL_WINDOW_MAXIMIZED) && SDL_GetWindowSize(window, &w, &h) && w > 0 && h > 0;
+            if (style & NANO_NS_STYLE_FULL_SIZE_CONTENT_VIEW) {
+                nano_ui_set_style_mask(window, nswindow, style & ~NANO_NS_STYLE_FULL_SIZE_CONTENT_VIEW);
+                if (have_size) {
+                    SDL_SetWindowSize(window, w, h);
+                }
+            }
+        }
+        nano_ui_apply_titlebar_hidden(nswindow, NO);
+    }
+
+    nano_ui_pop_pool(pool);
+}
+
+/* Re-assert the hidden-titlebar state when DecorationsFrame is active: on
+ * macOS 15+, updating -[NSWindow setTitle:] can unhide the native title bar,
+ * and leaving fullscreen lets SDL rebuild the styleMask without
+ * NSWindowStyleMaskFullSizeContentView. Fast no-op when already applied. */
+void nano_ui_refresh_macos_frame(SDL_Window *window)
+{
+    id nswindow = nano_ui_cocoa_window(window);
+    if (!nswindow || !objc_getAssociatedObject(nswindow, &kNanoUiMacNativeFrameKey)) {
+        return;
+    }
+    SDL_WindowFlags flags = SDL_GetWindowFlags(window);
+    if (flags & SDL_WINDOW_FULLSCREEN) {
+        return;
+    }
+    id pool = nano_ui_push_pool();
+    unsigned long style = nano_ui_msg_ulong(nswindow, "styleMask");
+    if (!(style & NANO_NS_STYLE_FULL_SCREEN)) {
+        if (!(style & NANO_NS_STYLE_FULL_SIZE_CONTENT_VIEW)) {
+            int w = 0;
+            int h = 0;
+            bool have_size = !(flags & SDL_WINDOW_MAXIMIZED) && SDL_GetWindowSize(window, &w, &h) && w > 0 && h > 0;
+            nano_ui_set_style_mask(window, nswindow, style | NANO_NS_STYLE_FULL_SIZE_CONTENT_VIEW);
+            if (have_size) {
+                SDL_SetWindowSize(window, w, h);
+            }
+        }
+        nano_ui_apply_titlebar_hidden(nswindow, YES);
+    }
+    nano_ui_pop_pool(pool);
 }
 
 #endif

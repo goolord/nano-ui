@@ -17,7 +17,7 @@ import Foreign.Ptr (Ptr, castPtr, nullPtr)
 import NanoUI (RgbaPixels, Size (..), WindowMode (..), rgbaBytes, rgbaHeight, rgbaWidth)
 import NanoUI.Backend (WindowCapabilities (..), WindowHost (..), WindowState (..), allWindowCapabilities, defaultWindowState, sizeLimitAt)
 import NanoUI.Sdl.Internal.Display (outPair, queryWindowPosition, sendWaylandSizeLimits, windowPosCentered)
-import NanoUI.Sdl.Internal.Frame (hasFlag, nativeFrameOutset)
+import NanoUI.Sdl.Internal.Frame (hasFlag, nativeFrameOutset, refreshNativeFrame)
 import SDL3.Sys.Bindgen.Pixels qualified as Pixels
 import SDL3.Sys.Bindgen.Runtime.PtrConst qualified as PtrConst
 import SDL3.Sys.Bindgen.Video (SDL_Window)
@@ -36,13 +36,15 @@ windowHostFor win zoom limits =
   WindowHost
     { -- A Wayland toplevel cannot place itself.
       hostCapabilities = allWindowCapabilities {wcMove = isNothing limits}
-    , hostSetTitle = \t -> TextForeign.withCString t (void . SDL.setWindowTitleSafe win . PtrConst.unsafeFromPtr)
+    , hostSetTitle = \t -> do
+        TextForeign.withCString t (void . SDL.setWindowTitleSafe win . PtrConst.unsafeFromPtr)
+        refreshNativeFrame win
     , hostSetIcon = setIcon win
     , hostSetMinSize = sizeLimit SDL.setWindowMinimumSizeSafe (\(w, h) (_, _, xw, xh) -> (w, h, raiseMax w xw, raiseMax h xh))
     , hostSetMaxSize = sizeLimit SDL.setWindowMaximumSizeSafe (\(w, h) (nw, nh, _, _) -> (lowerMin nw w, lowerMin nh h, w, h))
     , hostSetOpacity = void . SDL.setWindowOpacitySafe win
     , hostSetMode = \case
-        Windowed -> void (SDL.setWindowFullscreenSafe win False) >> void (SDL.showWindowSafe win)
+        Windowed -> void (SDL.setWindowFullscreenSafe win False) >> void (SDL.showWindowSafe win) >> refreshNativeFrame win
         Fullscreen -> void (SDL.showWindowSafe win) >> void (SDL.setWindowFullscreenSafe win True)
         Hidden -> void (SDL.hideWindowSafe win)
     , hostMove = \x y -> void (SDL.setWindowPositionSafe win (fromIntegral x) (fromIntegral y))

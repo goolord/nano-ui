@@ -78,7 +78,7 @@ import NanoUI.Sdl.Internal.Pacing
 import NanoUI.Sdl.Internal.Screenshot (captureFrame, captureScreenshot, saveScreenshot)
 import NanoUI.Sdl.Internal.Error (sdlFail)
 import NanoUI.Sdl.Internal.Chrome.Types (clearChromeState, newChromeState)
-import NanoUI.Sdl.Internal.Frame (WindowDecorations (..), applyDecorations, framedWindow, installWin32ResizeHook)
+import NanoUI.Sdl.Internal.Frame (WindowDecorations (..), applyDecorations, decorationsBorderless, framedWindow, installWin32ResizeHook, refreshNativeFrame)
 import NanoUI.Sdl.Internal.Cursor (destroyCursors, initCursors)
 import NanoUI.Sdl.Internal.Font
 import NanoUI.Ttf.Internal.Support (syncSdlFontCache)
@@ -236,7 +236,7 @@ windowFlags opts =
   SDL.SDL_WINDOW_HIGH_PIXEL_DENSITY
     .|. flag (wsResizable settings) SDL.SDL_WINDOW_RESIZABLE
     .|. flag (wsMode settings == Fullscreen) SDL.SDL_WINDOW_FULLSCREEN
-    .|. flag (sdlWindowDecorations opts /= DecorationsFull) SDL.SDL_WINDOW_BORDERLESS
+    .|. flag (decorationsBorderless (sdlWindowDecorations opts)) SDL.SDL_WINDOW_BORDERLESS
     .|. flag (sdlWindowAlwaysOnTop opts) SDL.SDL_WINDOW_ALWAYS_ON_TOP
     .|. flag (wsMode settings == Hidden) SDL.SDL_WINDOW_HIDDEN
     .|. flag (wsTransparent settings) SDL.SDL_WINDOW_TRANSPARENT
@@ -291,6 +291,7 @@ syncDisplay ctx env inp = do
     writeIORef (sdlCachedCtx env) =<< syncSdlFontCache (sdlFontCache env) ctx source withSdlClipboard
   -- SDL updates the appearance before queueing the theme event that wakes
   -- us, and the query is free.
+  refreshNativeFrame (sdlWindow env)
   setSystemAppearance ctx =<< querySystemAppearance
   reportWindowState ctx =<< queryWindowState (sdlWindow env) scale
   queried <- queryWindowLogicalSize (sdlWindow env)

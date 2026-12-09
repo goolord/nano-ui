@@ -8,25 +8,37 @@
 -- without a native frame, a resizable window has to reserve part of its own
 -- client area for resize hit testing.
 --
--- 'DecorationsFrame' restores both: it keeps the native sizing frame outside
--- the client area (invisible, outside the visible window, and used by the
--- window manager for edge resizing) together with the native drop shadow,
--- expanding the outer window rectangle so the client area keeps its requested
--- size.
+-- 'DecorationsFrame' restores both: on Windows it keeps the native sizing
+-- frame outside the client area (invisible, outside the visible window, and
+-- used by the window manager for edge resizing) together with the native drop
+-- shadow, expanding the outer window rectangle so the client area keeps its
+-- requested size.
 --
--- The window procedure the frame needs is in @cbits\/nano_ui_frame.c@ rather
--- than here: Windows calls it from inside @SetWindowPos@, @DefWindowProc@
--- and the modal loop a border drag runs in, and a Haskell callback reached
--- that way re-enters the runtime from a foreign call already running on the
--- thread.
+-- On macOS, a raw @SDL_WINDOW_BORDERLESS@ window drops
+-- @NSWindowStyleMaskTitled@ and @NSWindowStyleMaskClosable@, so AppKit reports
+-- @AXSubrole = AXUnknown@ and omits @AXFullScreenButton@ — causing tiling
+-- window managers such as AeroSpace to treat it as an unmanaged popup or
+-- floating dialog. 'DecorationsFrame' instead keeps a titled @NSWindow@ with
+-- @NSWindowStyleMaskFullSizeContentView@, a transparent title bar, and hidden
+-- title text, traffic lights, and title-bar container (while leaving the
+-- buttons enabled in Accessibility), preserving @AXStandardWindow@,
+-- @AXFullScreenButton@, native edge resizing, shadow, and rounded corners.
+--
+-- The platform frame helpers live in @cbits\/nano_ui_frame.c@ rather than
+-- here: Windows calls the window procedure from inside @SetWindowPos@,
+-- @DefWindowProc@ and the modal loop a border drag runs in, where a Haskell
+-- callback would re-enter the runtime from an active foreign call, and macOS
+-- styles the @NSWindow@ through the Objective-C runtime.
 --
 -- Elsewhere the compositor decides: the frame and the shadow do nothing, and
 -- a window with less than 'DecorationsFull' is a borderless one.
 module NanoUI.Sdl.Internal.Frame
   ( WindowDecorations (..)
+  , decorationsBorderless
   , installWin32ResizeHook
   , windowInSizeMove
   , applyDecorations
+  , refreshNativeFrame
   , framedWindow
   , applyWindowShadow
   , nativeFrameOutset
@@ -51,6 +63,9 @@ import NanoUI.Sdl.Internal.Display (outPair)
 import SDL3.Sys.Bindgen.Runtime.PtrConst qualified as PtrConst
 import SDL3.Sys.Bindgen.Video (sDL_PROP_WINDOW_WIN32_HWND_POINTER)
 import SDL3.Sys.Properties (getPointerProperty)
+#elif defined(darwin_HOST_OS)
+import Foreign.C.Types (CInt (..))
+import Foreign.Marshal.Utils (fromBool)
 #endif
 
 -- | How much of the desktop's own decoration a window keeps.
@@ -65,13 +80,29 @@ data WindowDecorations
   -- the desktop's drop shadow. The window is made that much larger, so
   -- 'NanoUI.wsSize' is still the size of the view. A
   -- window that cannot be resized, or is fullscreen, has no use for the
-  -- edges and is given only the shadow. Elsewhere this is a borderless
-  -- window, and the compositor decides about the shadow.
+  -- edges and is given only the shadow. On macOS this keeps a titled
+  -- @NSWindow@ with @NSWindowStyleMaskFullSizeContentView@ and hides the
+  -- native title bar and traffic lights so the view fills the window while
+  -- AppKit retains standard window accessibility (@AXStandardWindow@ and
+  -- @AXFullScreenButton@), native edge resizing, and shadow. Elsewhere this
+  -- is a borderless window, and the compositor decides about the shadow.
   | DecorationsNone
   -- ^ Nothing of the desktop's: no title bar, no frame and no shadow.
   -- 'NanoUI.Backend.Sdl.setWindowShadow' puts the desktop's shadow under it
   -- on Windows.
   deriving (Eq, Show)
+
+-- | Whether SDL itself should treat a window with these decorations as
+-- borderless (@SDL_WINDOW_BORDERLESS@). On macOS, 'DecorationsFrame' keeps a
+-- titled @NSWindow@ with @NSWindowStyleMaskFullSizeContentView@ so AppKit
+-- retains standard window accessibility and resizing; only 'DecorationsNone'
+-- passes @SDL_WINDOW_BORDERLESS@.
+decorationsBorderless :: WindowDecorations -> Bool
+#if defined(darwin_HOST_OS)
+decorationsBorderless = (== DecorationsNone)
+#else
+decorationsBorderless = (/= DecorationsFull)
+#endif
 
 -- | Give a window the decorations asked for, from whatever it had before.
 --
@@ -79,17 +110,23 @@ data WindowDecorations
 -- and off all run the window's procedure before they return.
 applyDecorations :: Ptr SDL_Window -> WindowDecorations -> IO ()
 applyDecorations win decorations = do
+#if defined(darwin_HOST_OS)
+  when (decorations /= DecorationsFrame) (applyNativeFrame win False)
+  void (SDL.setWindowBorderedSafe win (not (decorationsBorderless decorations)))
+  when (decorations == DecorationsFrame) (applyNativeFrame win True)
+#else
   -- Take off what an earlier call put on, so that any of these can follow
   -- any other.
   applyNativeFrame win False
   applyWindowShadow win False
-  void (SDL.setWindowBorderedSafe win (decorations == DecorationsFull))
+  void (SDL.setWindowBorderedSafe win (not (decorationsBorderless decorations)))
   when (decorations == DecorationsFrame) $ do
     framed <- framedWindow <$> SDL.getWindowFlags win
     -- When the native sizing frame is enabled it already carries the DWM
     -- shadow, and calling DwmExtendFrameIntoClientArea on top of it would
     -- extend the frame over the top pixel row of the client area.
     if framed then applyNativeFrame win True else applyWindowShadow win True
+#endif
 
 -- | Whether 'DecorationsFrame' gives a window with these flags the desktop's
 -- sizing frame, rather than only its shadow. A non-resizable or fullscreen
@@ -105,19 +142,28 @@ hasFlag bit flags = flags .&. bit /= zeroBits
 -- | Put the desktop's own frame back under a borderless window, or take it
 -- away again.
 --
--- The frame stays where the desktop puts it, the same width in on every
--- side, around the outside of the window you can see. Nothing of it is drawn
--- and nothing of the view gives way to it: the window is made that much
--- larger instead, so the view keeps the size it was asked for. What the
--- frame is for is the edges -- the desktop resizes the window by them, from
--- outside the view, the way it does for every window with a title bar of its
--- own.
+-- On Windows, the frame stays where the desktop puts it, the same width in on
+-- every side, around the outside of the window you can see. Nothing of it is
+-- drawn and nothing of the view gives way to it: the window is made that much
+-- larger instead, so the view keeps the size it was asked for. What the frame
+-- is for is the edges -- the desktop resizes the window by them, from outside
+-- the view, the way it does for every window with a title bar of its own.
 --
 -- It is also what keeps the desktop's rounded corners off the view. The
 -- corners the desktop rounds and smooths are the window's, and with the
 -- frame between them and the view, the only thing at the view's own corners
 -- is the border it draws there itself.
+--
+-- On macOS, this toggles @NSWindowStyleMaskFullSizeContentView@ and hides or
+-- restores the native title bar, traffic-light buttons, and title-bar
+-- container while keeping the content size unchanged.
 applyNativeFrame :: Ptr SDL_Window -> Bool -> IO ()
+
+-- | Re-assert the native frame state when active. On macOS 15+, updating the
+-- window title can unhide the native title bar view, and leaving fullscreen
+-- lets SDL rebuild @styleMask@ without @NSWindowStyleMaskFullSizeContentView@.
+-- No-op on other platforms and when 'DecorationsFrame' is not active.
+refreshNativeFrame :: Ptr SDL_Window -> IO ()
 
 -- | Put the desktop's shadow under a window, or take it away again.
 applyWindowShadow :: Ptr SDL_Window -> Bool -> IO ()
@@ -142,6 +188,8 @@ nativeFrameOutset :: Ptr SDL_Window -> IO (Int, Int)
 installWin32ResizeHook win = withHwnd win () nanoUiInstallWin32ResizeHook
 
 windowInSizeMove win = withHwnd win False (fmap (/= 0) . nanoUiWindowInSizeMove)
+
+refreshNativeFrame _ = pure ()
 
 applyNativeFrame win on =
   withHwnd win () $ \hwnd -> do
@@ -234,10 +282,26 @@ dwmwaNcRenderingPolicy = 2
 dwmncrpUseWindowStyle, dwmncrpEnabled :: Word32
 dwmncrpUseWindowStyle = 0
 dwmncrpEnabled = 2
+#elif defined(darwin_HOST_OS)
+installWin32ResizeHook _ = pure ()
+windowInSizeMove _ = pure False
+applyNativeFrame win on = nanoUiSetMacosFrame win (fromBool on)
+refreshNativeFrame = nanoUiRefreshMacosFrame
+applyWindowShadow _ _ = pure ()
+nativeFrameOutset _ = pure (0, 0)
+
+-- | Safe, not unsafe: updating @styleMask@ or resizing the @NSWindow@ can
+-- deliver Cocoa resize notifications into SDL's resize event watch (Haskell).
+foreign import ccall safe "nano_ui_set_macos_frame"
+  nanoUiSetMacosFrame :: Ptr SDL_Window -> CInt -> IO ()
+
+foreign import ccall safe "nano_ui_refresh_macos_frame"
+  nanoUiRefreshMacosFrame :: Ptr SDL_Window -> IO ()
 #else
 installWin32ResizeHook _ = pure ()
 windowInSizeMove _ = pure False
 applyNativeFrame _ _ = pure ()
+refreshNativeFrame _ = pure ()
 applyWindowShadow _ _ = pure ()
 nativeFrameOutset _ = pure (0, 0)
 #endif
