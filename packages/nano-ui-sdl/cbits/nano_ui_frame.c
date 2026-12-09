@@ -26,8 +26,10 @@
  *   classify the window as an unmanaged popup or floating dialog. For
  *   DecorationsFrame, macOS instead keeps a titled NSWindow, adds
  *   NSWindowStyleMaskFullSizeContentView, makes the title bar transparent,
- *   and visually hides the title, traffic-light buttons, and title-bar
- *   container while leaving the buttons enabled in Accessibility.
+ *   visually hides the title, traffic-light buttons, title-bar container, and
+ *   border highlight layer while leaving the buttons enabled in Accessibility,
+ *   and suppresses AppKit's rounded window corner mask for DecorationsFrame
+ *   windows so the window keeps square corners like on Windows.
  */
 
 #ifdef _WIN32
@@ -253,6 +255,7 @@ void nano_ui_native_frame_outset(void *window, int *across, int *down)
 #include <objc/message.h>
 #include <objc/objc.h>
 #include <objc/runtime.h>
+#include <pthread.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <string.h>
@@ -317,9 +320,296 @@ static void nano_ui_msg_void_long(id obj, const char *sel, long arg)
     ((void (*)(id, SEL, long))objc_msgSend)(obj, sel_registerName(sel), arg);
 }
 
+static void nano_ui_msg_void_double(id obj, const char *sel, double arg)
+{
+    ((void (*)(id, SEL, double))objc_msgSend)(obj, sel_registerName(sel), arg);
+}
+
 static id nano_ui_msg_id_ulong(id obj, const char *sel, unsigned long arg)
 {
     return ((id (*)(id, SEL, unsigned long))objc_msgSend)(obj, sel_registerName(sel), arg);
+}
+
+static BOOL nano_ui_responds(id obj, const char *sel_name)
+{
+    if (!obj) {
+        return NO;
+    }
+    return ((BOOL (*)(id, SEL, SEL))objc_msgSend)(
+        obj,
+        sel_registerName("respondsToSelector:"),
+        sel_registerName(sel_name));
+}
+
+/* Whether nswindow currently has DecorationsFrame active (and is not in
+ * native fullscreen, where AppKit already squares the window). */
+static bool nano_ui_has_square_corners(id nswindow)
+{
+    if (!nswindow || !objc_getAssociatedObject(nswindow, &kNanoUiMacNativeFrameKey)) {
+        return false;
+    }
+    unsigned long style = nano_ui_msg_ulong(nswindow, "styleMask");
+    return (style & NANO_NS_STYLE_FULL_SCREEN) == 0;
+}
+
+static bool nano_ui_is_framed_view(id view)
+{
+    if (!view) {
+        return false;
+    }
+    return nano_ui_has_square_corners(nano_ui_msg_id(view, "window"));
+}
+
+static id nano_ui_window_for_cgs(id cgs_window)
+{
+    if (!cgs_window || !nano_ui_responds(cgs_window, "windowID")) {
+        return (id)NULL;
+    }
+    unsigned int win_id = ((unsigned int (*)(id, SEL))objc_msgSend)(
+        cgs_window, sel_registerName("windowID"));
+    if (win_id == 0) {
+        return (id)NULL;
+    }
+    Class app_cls = objc_getClass("NSApplication");
+    if (!app_cls) {
+        return (id)NULL;
+    }
+    id app = ((id (*)(Class, SEL))objc_msgSend)(app_cls, sel_registerName("sharedApplication"));
+    if (!app) {
+        return (id)NULL;
+    }
+    return ((id (*)(id, SEL, long))objc_msgSend)(
+        app, sel_registerName("windowWithWindowNumber:"), (long)win_id);
+}
+
+/* Autoreleased NSViewCornerRadii with all four corners zeroed (macOS 27+). */
+static id nano_ui_zero_corner_radii(void)
+{
+    Class radii_cls = objc_getClass("NSViewCornerRadii");
+    Class number_cls = objc_getClass("NSNumber");
+    Class str_cls = objc_getClass("NSString");
+    if (!radii_cls || !number_cls || !str_cls) {
+        return (id)NULL;
+    }
+    id alloced = ((id (*)(Class, SEL))objc_msgSend)(radii_cls, sel_registerName("alloc"));
+    id obj = alloced ? nano_ui_msg_id(alloced, "init") : (id)NULL;
+    if (!obj) {
+        return (id)NULL;
+    }
+    id zero = ((id (*)(Class, SEL, double))objc_msgSend)(
+        number_cls, sel_registerName("numberWithDouble:"), 0.0);
+    if (zero) {
+        static const char *keys[4] = { "topLeft", "topRight", "bottomLeft", "bottomRight" };
+        SEL set_val_sel = sel_registerName("setValue:forKey:");
+        SEL str_sel = sel_registerName("stringWithUTF8String:");
+        for (int i = 0; i < 4; i++) {
+            id key = ((id (*)(Class, SEL, const char *))objc_msgSend)(str_cls, str_sel, keys[i]);
+            if (key) {
+                ((void (*)(id, SEL, id, id))objc_msgSend)(obj, set_val_sel, zero, key);
+            }
+        }
+    }
+    return nano_ui_msg_id(obj, "autorelease");
+}
+
+/* Replace an instance method on cls only when it exists and matches the
+ * expected argument count and return-type encoding, avoiding ABI mismatches
+ * across macOS releases. */
+static void nano_ui_swizzle(
+    Class cls,
+    const char *sel_name,
+    IMP replacement,
+    IMP *orig_out,
+    unsigned int expected_args,
+    const char *expected_ret_chars)
+{
+    if (!cls || !orig_out) {
+        return;
+    }
+    SEL sel = sel_registerName(sel_name);
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m || method_getNumberOfArguments(m) != expected_args) {
+        return;
+    }
+    const char *types = method_getTypeEncoding(m);
+    if (!types || types[0] == '\0' || !strchr(expected_ret_chars, types[0])) {
+        return;
+    }
+    IMP orig = method_getImplementation(m);
+    if (orig == replacement) {
+        return;
+    }
+    /* Publish the original IMP before exposing the replacement method. */
+    *orig_out = orig;
+    if (!class_addMethod(cls, sel, replacement, types)) {
+        method_setImplementation(m, replacement);
+    }
+}
+
+/* Per-window square-corner hooks for titled DecorationsFrame windows.
+ * Windows without kNanoUiMacNativeFrameKey (DecorationsFull, child windows,
+ * system panels) pass straight through to the original AppKit implementation. */
+static IMP s_orig_win_corner_mask = (IMP)NULL;
+static IMP s_orig_frame_corner_mask = (IMP)NULL;
+static IMP s_orig_frame_top_rounded = (IMP)NULL;
+static IMP s_orig_frame_bottom_rounded = (IMP)NULL;
+static IMP s_orig_frame_corner_radii = (IMP)NULL;
+static IMP s_orig_cgs_set_corner_mask = (IMP)NULL;
+
+#define NANO_UI_DEFINE_ZERO_DOUBLE_HOOK(name, orig_var, pred)          \
+    static IMP orig_var = (IMP)NULL;                                   \
+    static double name(id self, SEL _cmd)                              \
+    {                                                                  \
+        if (pred(self)) {                                              \
+            return 0.0;                                                \
+        }                                                              \
+        return ((double (*)(id, SEL))orig_var)(self, _cmd);            \
+    }
+
+NANO_UI_DEFINE_ZERO_DOUBLE_HOOK(nano_ui_hook_win_corner_radius, s_orig_win_corner_radius, nano_ui_has_square_corners)
+NANO_UI_DEFINE_ZERO_DOUBLE_HOOK(nano_ui_hook_win_eff_corner_radius, s_orig_win_eff_corner_radius, nano_ui_has_square_corners)
+NANO_UI_DEFINE_ZERO_DOUBLE_HOOK(nano_ui_hook_win_top_corner_radius, s_orig_win_top_corner_radius, nano_ui_has_square_corners)
+NANO_UI_DEFINE_ZERO_DOUBLE_HOOK(nano_ui_hook_win_bottom_corner_radius, s_orig_win_bottom_corner_radius, nano_ui_has_square_corners)
+NANO_UI_DEFINE_ZERO_DOUBLE_HOOK(nano_ui_hook_frame_corner_radius, s_orig_frame_corner_radius, nano_ui_is_framed_view)
+NANO_UI_DEFINE_ZERO_DOUBLE_HOOK(nano_ui_hook_frame_cached_radius, s_orig_frame_cached_radius, nano_ui_is_framed_view)
+NANO_UI_DEFINE_ZERO_DOUBLE_HOOK(nano_ui_hook_frame_cached_default_radius, s_orig_frame_cached_default_radius, nano_ui_is_framed_view)
+
+#undef NANO_UI_DEFINE_ZERO_DOUBLE_HOOK
+
+static id nano_ui_hook_win_corner_mask(id self, SEL _cmd)
+{
+    if (nano_ui_has_square_corners(self)) {
+        return (id)NULL;
+    }
+    return ((id (*)(id, SEL))s_orig_win_corner_mask)(self, _cmd);
+}
+
+static id nano_ui_hook_frame_corner_mask(id self, SEL _cmd)
+{
+    if (nano_ui_is_framed_view(self)) {
+        return (id)NULL;
+    }
+    return ((id (*)(id, SEL))s_orig_frame_corner_mask)(self, _cmd);
+}
+
+static BOOL nano_ui_hook_frame_top_rounded(id self, SEL _cmd)
+{
+    if (nano_ui_is_framed_view(self)) {
+        return NO;
+    }
+    return ((BOOL (*)(id, SEL))s_orig_frame_top_rounded)(self, _cmd);
+}
+
+static BOOL nano_ui_hook_frame_bottom_rounded(id self, SEL _cmd)
+{
+    if (nano_ui_is_framed_view(self)) {
+        return NO;
+    }
+    return ((BOOL (*)(id, SEL))s_orig_frame_bottom_rounded)(self, _cmd);
+}
+
+static id nano_ui_hook_frame_corner_radii(id self, SEL _cmd)
+{
+    if (nano_ui_is_framed_view(self)) {
+        id zero = nano_ui_zero_corner_radii();
+        if (zero) {
+            return zero;
+        }
+    }
+    return ((id (*)(id, SEL))s_orig_frame_corner_radii)(self, _cmd);
+}
+
+static void nano_ui_hook_cgs_set_corner_mask(id self, SEL _cmd, id mask)
+{
+    if (nano_ui_has_square_corners(nano_ui_window_for_cgs(self))) {
+        ((void (*)(id, SEL, id))s_orig_cgs_set_corner_mask)(self, _cmd, (id)NULL);
+        return;
+    }
+    ((void (*)(id, SEL, id))s_orig_cgs_set_corner_mask)(self, _cmd, mask);
+}
+
+static pthread_once_t s_corner_hooks_once = PTHREAD_ONCE_INIT;
+
+static void nano_ui_install_corner_hooks(void)
+{
+    Class win_cls = objc_getClass("NSWindow");
+    Class frame_cls = objc_getClass("NSThemeFrame");
+    Class cgs_cls = objc_getClass("NSCGSWindow");
+
+    nano_ui_swizzle(win_cls, "_cornerMask", (IMP)nano_ui_hook_win_corner_mask, &s_orig_win_corner_mask, 2, "@");
+    nano_ui_swizzle(win_cls, "_cornerRadius", (IMP)nano_ui_hook_win_corner_radius, &s_orig_win_corner_radius, 2, "d");
+    nano_ui_swizzle(win_cls, "_effectiveCornerRadius", (IMP)nano_ui_hook_win_eff_corner_radius, &s_orig_win_eff_corner_radius, 2, "d");
+    nano_ui_swizzle(win_cls, "_topCornerRadius", (IMP)nano_ui_hook_win_top_corner_radius, &s_orig_win_top_corner_radius, 2, "d");
+    nano_ui_swizzle(win_cls, "_bottomCornerRadius", (IMP)nano_ui_hook_win_bottom_corner_radius, &s_orig_win_bottom_corner_radius, 2, "d");
+
+    nano_ui_swizzle(frame_cls, "_cornerMask", (IMP)nano_ui_hook_frame_corner_mask, &s_orig_frame_corner_mask, 2, "@");
+    nano_ui_swizzle(frame_cls, "topCornerRounded", (IMP)nano_ui_hook_frame_top_rounded, &s_orig_frame_top_rounded, 2, "Bc");
+    nano_ui_swizzle(frame_cls, "bottomCornerRounded", (IMP)nano_ui_hook_frame_bottom_rounded, &s_orig_frame_bottom_rounded, 2, "Bc");
+    nano_ui_swizzle(frame_cls, "_cornerRadius", (IMP)nano_ui_hook_frame_corner_radius, &s_orig_frame_corner_radius, 2, "d");
+    nano_ui_swizzle(frame_cls, "_getCachedWindowCornerRadius", (IMP)nano_ui_hook_frame_cached_radius, &s_orig_frame_cached_radius, 2, "d");
+    nano_ui_swizzle(frame_cls, "_getCachedDefaultWindowCornerRadius", (IMP)nano_ui_hook_frame_cached_default_radius, &s_orig_frame_cached_default_radius, 2, "d");
+    if (objc_getClass("NSViewCornerRadii")) {
+        nano_ui_swizzle(frame_cls, "_getCachedWindowCornerRadii", (IMP)nano_ui_hook_frame_corner_radii, &s_orig_frame_corner_radii, 2, "@");
+    }
+
+    nano_ui_swizzle(cgs_cls, "setCornerMask:", (IMP)nano_ui_hook_cgs_set_corner_mask, &s_orig_cgs_set_corner_mask, 3, "v");
+}
+
+static void nano_ui_ensure_corner_hooks(void)
+{
+    pthread_once(&s_corner_hooks_once, nano_ui_install_corner_hooks);
+}
+
+/* Hide AppKit's CUIWindowBorderLayer highlight (macOS 26+) inside NSThemeFrame
+ * so it does not paint a bright rounded rim over the view's own border. */
+static void nano_ui_set_border_layer_hidden(id layer, id skip_layer, BOOL hidden, int depth)
+{
+    if (!layer || layer == skip_layer || depth > 8) {
+        return;
+    }
+    id name = nano_ui_msg_id(layer, "name");
+    if (name) {
+        const char *utf8 = ((const char *(*)(id, SEL))objc_msgSend)(name, sel_registerName("UTF8String"));
+        if (utf8 && strcmp(utf8, "CUIWindowBorderLayer") == 0) {
+            if (nano_ui_msg_bool(layer, "isHidden") != hidden) {
+                nano_ui_msg_void_bool(layer, "setHidden:", hidden);
+            }
+            return;
+        }
+    }
+    id sublayers = nano_ui_msg_id(layer, "sublayers");
+    if (!sublayers) {
+        return;
+    }
+    unsigned long count = nano_ui_msg_ulong(sublayers, "count");
+    SEL obj_at_idx = sel_registerName("objectAtIndex:");
+    for (unsigned long i = 0; i < count; i++) {
+        id child = ((id (*)(id, SEL, unsigned long))objc_msgSend)(sublayers, obj_at_idx, i);
+        nano_ui_set_border_layer_hidden(child, skip_layer, hidden, depth + 1);
+    }
+}
+
+static void nano_ui_refresh_corner_mask(id nswindow, BOOL square)
+{
+    id content_view = nano_ui_msg_id(nswindow, "contentView");
+    id theme_frame = content_view ? nano_ui_msg_id(content_view, "superview") : (id)NULL;
+    if (theme_frame) {
+        if (nano_ui_responds(theme_frame, "_invalidateCornerConfiguration")) {
+            nano_ui_msg_void(theme_frame, "_invalidateCornerConfiguration");
+        }
+        if (square && nano_ui_responds(theme_frame, "layer")) {
+            id layer = nano_ui_msg_id(theme_frame, "layer");
+            if (layer && nano_ui_responds(layer, "setCornerRadius:")) {
+                nano_ui_msg_void_double(layer, "setCornerRadius:", 0.0);
+            }
+        }
+    }
+    if (nano_ui_responds(nswindow, "_cornerMaskChanged")) {
+        nano_ui_msg_void(nswindow, "_cornerMaskChanged");
+    } else if (nano_ui_responds(nswindow, "_updateCornerMask")) {
+        nano_ui_msg_void(nswindow, "_updateCornerMask");
+    }
+    nano_ui_msg_void(nswindow, "invalidateShadow");
 }
 
 static id nano_ui_push_pool(void)
@@ -443,6 +733,15 @@ static void nano_ui_apply_titlebar_hidden(id nswindow, BOOL hidden)
     if (container && nano_ui_msg_bool(container, "isHidden") != hidden) {
         nano_ui_msg_void_bool(container, "setHidden:", hidden);
     }
+    id content_view = nano_ui_msg_id(nswindow, "contentView");
+    id theme_frame = content_view ? nano_ui_msg_id(content_view, "superview") : (id)NULL;
+    if (theme_frame && nano_ui_responds(theme_frame, "layer")) {
+        id frame_layer = nano_ui_msg_id(theme_frame, "layer");
+        id content_layer = (content_view && nano_ui_responds(content_view, "layer"))
+            ? nano_ui_msg_id(content_view, "layer")
+            : (id)NULL;
+        nano_ui_set_border_layer_hidden(frame_layer, content_layer, hidden, 0);
+    }
 }
 
 void nano_ui_set_macos_frame(SDL_Window *window, int on)
@@ -455,6 +754,7 @@ void nano_ui_set_macos_frame(SDL_Window *window, int on)
 
     int was_on = objc_getAssociatedObject(nswindow, &kNanoUiMacNativeFrameKey) != (id)NULL;
     if (on) {
+        nano_ui_ensure_corner_hooks();
         objc_setAssociatedObject(nswindow, &kNanoUiMacNativeFrameKey, nswindow, OBJC_ASSOCIATION_ASSIGN);
         SDL_WindowFlags flags = SDL_GetWindowFlags(window);
         unsigned long style = nano_ui_msg_ulong(nswindow, "styleMask");
@@ -469,6 +769,7 @@ void nano_ui_set_macos_frame(SDL_Window *window, int on)
                 }
             }
             nano_ui_apply_titlebar_hidden(nswindow, YES);
+            nano_ui_refresh_corner_mask(nswindow, YES);
         }
     } else if (was_on) {
         objc_setAssociatedObject(nswindow, &kNanoUiMacNativeFrameKey, (id)NULL, OBJC_ASSOCIATION_ASSIGN);
@@ -486,6 +787,7 @@ void nano_ui_set_macos_frame(SDL_Window *window, int on)
             }
         }
         nano_ui_apply_titlebar_hidden(nswindow, NO);
+        nano_ui_refresh_corner_mask(nswindow, NO);
     }
 
     nano_ui_pop_pool(pool);
@@ -508,6 +810,7 @@ void nano_ui_refresh_macos_frame(SDL_Window *window)
     id pool = nano_ui_push_pool();
     unsigned long style = nano_ui_msg_ulong(nswindow, "styleMask");
     if (!(style & NANO_NS_STYLE_FULL_SCREEN)) {
+        bool style_restored = false;
         if (!(style & NANO_NS_STYLE_FULL_SIZE_CONTENT_VIEW)) {
             int w = 0;
             int h = 0;
@@ -516,8 +819,12 @@ void nano_ui_refresh_macos_frame(SDL_Window *window)
             if (have_size) {
                 SDL_SetWindowSize(window, w, h);
             }
+            style_restored = true;
         }
         nano_ui_apply_titlebar_hidden(nswindow, YES);
+        if (style_restored) {
+            nano_ui_refresh_corner_mask(nswindow, YES);
+        }
     }
     nano_ui_pop_pool(pool);
 }

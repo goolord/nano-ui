@@ -21,8 +21,9 @@
 -- floating dialog. 'DecorationsFrame' instead keeps a titled @NSWindow@ with
 -- @NSWindowStyleMaskFullSizeContentView@, a transparent title bar, and hidden
 -- title text, traffic lights, and title-bar container (while leaving the
--- buttons enabled in Accessibility), preserving @AXStandardWindow@,
--- @AXFullScreenButton@, native edge resizing, shadow, and rounded corners.
+-- buttons enabled in Accessibility), and suppresses AppKit's rounded corner
+-- mask so the window keeps square corners alongside @AXStandardWindow@,
+-- @AXFullScreenButton@, native edge resizing, and shadow.
 --
 -- The platform frame helpers live in @cbits\/nano_ui_frame.c@ rather than
 -- here: Windows calls the window procedure from inside @SetWindowPos@,
@@ -82,9 +83,10 @@ data WindowDecorations
   -- window that cannot be resized, or is fullscreen, has no use for the
   -- edges and is given only the shadow. On macOS this keeps a titled
   -- @NSWindow@ with @NSWindowStyleMaskFullSizeContentView@ and hides the
-  -- native title bar and traffic lights so the view fills the window while
-  -- AppKit retains standard window accessibility (@AXStandardWindow@ and
-  -- @AXFullScreenButton@), native edge resizing, and shadow. Elsewhere this
+  -- native title bar and traffic lights so the view fills the window with
+  -- square corners while AppKit retains standard window accessibility
+  -- (@AXStandardWindow@ and @AXFullScreenButton@), native edge resizing, and
+  -- shadow. Elsewhere this
   -- is a borderless window, and the compositor decides about the shadow.
   | DecorationsNone
   -- ^ Nothing of the desktop's: no title bar, no frame and no shadow.
@@ -154,9 +156,10 @@ hasFlag bit flags = flags .&. bit /= zeroBits
 -- frame between them and the view, the only thing at the view's own corners
 -- is the border it draws there itself.
 --
--- On macOS, this toggles @NSWindowStyleMaskFullSizeContentView@ and hides or
+-- On macOS, this toggles @NSWindowStyleMaskFullSizeContentView@, hides or
 -- restores the native title bar, traffic-light buttons, and title-bar
--- container while keeping the content size unchanged.
+-- container, and suppresses or restores AppKit's rounded window corner mask
+-- while keeping the content size unchanged.
 applyNativeFrame :: Ptr SDL_Window -> Bool -> IO ()
 
 -- | Re-assert the native frame state when active. On macOS 15+, updating the
