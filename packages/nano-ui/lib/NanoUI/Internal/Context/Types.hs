@@ -645,12 +645,16 @@ data ScrollAxes
   | ScrollAxisXY
   deriving (Eq, Show, Enum)
 
--- | A scroller on its way to an offset it has not reached yet. The target is
--- in window axes and already clamped to the scroller's range.
+-- | A scroller on its way to an offset it has not reached yet. Position,
+-- velocity (logical pixels per second), and clamped target are all in window
+-- axes; keeping continuous position here avoids pixel-grid quantization
+-- between spring integration steps.
 data ScrollGlide = ScrollGlide
-  { sgWidget :: WidgetId
-  , sgTarget :: V2
-  , sgAxes :: ScrollAxes
+  { sgWidget :: !WidgetId
+  , sgPos :: !V2
+  , sgVel :: !V2
+  , sgTarget :: !V2
+  , sgAxes :: !ScrollAxes
   }
   deriving (Eq, Show)
 
@@ -675,6 +679,10 @@ data ScrollState = ScrollState
   -- ^ Each scroller's last placement. Kept out of the store: a nested
   -- scroller's viewport moves whenever one around it scrolls, and a store
   -- change would keep that frame from repainting as a scroll.
+  , ssPreciseAt :: !Double
+  -- ^ Monotonic timestamp of the most recent fractional wheel event
+  -- (trackpad / precision touchpad). Within a short window, wheel events
+  -- apply directly so native inertial momentum is not double-smoothed.
   }
 
 -- | Default tuning with no glides or published scroller geometry.
@@ -685,6 +693,7 @@ initialScrollState =
     , ssGlides = IM.empty
     , ssCached = IS.empty
     , ssViews = IM.empty
+    , ssPreciseAt = 0
     }
 
 -- | Drawing's fitted layout keyed by envelope size, line height, content key,

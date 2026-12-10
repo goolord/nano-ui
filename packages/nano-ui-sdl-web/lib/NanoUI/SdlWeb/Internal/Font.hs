@@ -27,6 +27,8 @@ module NanoUI.SdlWeb.Internal.Font
   , destroySdlFontCache
   , reloadSdlFontCache
   , sdlFontCacheSource
+  , sdlFontCacheMonoSource
+  , sdlFontCacheBasePt
   , withSdlFontCache
   ) where
 
@@ -57,6 +59,8 @@ import NanoUI.Ttf.Internal.Font
   , prepareGlyphAtlasForFrame
   , reloadSdlFontCache
   , sdlFontCacheSource
+  , sdlFontCacheMonoSource
+  , sdlFontCacheBasePt
   , withSdlFontCache
   )
 import NanoUI.Ttf.Internal.Font qualified as Ttf

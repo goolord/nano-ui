@@ -88,7 +88,7 @@ The SDL backend bundles Inter as its default font and can also search installed 
 {{#include ../../../packages/nano-ui-demo/book/Book/Styling.hs:fonts}}
 ```
 
-Call `setSdlUiFont` to swap fonts mid-session, and set `sdlAppUiScale = 0` on Windows to follow the OS display scale. Whenever you need exact string widths or line metrics, use `lineWidthUi`, `fmLineHeight`, and `fmSnapScale` instead of adding per-glyph advances by hand.
+Call `setSdlUiFont`, `setSdlMonoFont`, and `setSdlUiFontSize` to swap fonts or base font size mid-session, and set `sdlAppUiScale = 0` on Windows to follow the OS display scale. Whenever you need exact string widths or line metrics, use `lineWidthUi`, `fmLineHeight`, and `fmSnapScale` instead of adding per-glyph advances by hand.
 
 Preview the font modifiers side by side:
 

@@ -95,7 +95,9 @@ module NanoUI.Internal.Context
   , placeScrollContent
   , beginScrollMetrics
   , getScrollOffsetIn
+  , storedScrollOffsetIn
   , setScrollOffsetIn
+  , writeScrollOffsetIn
   , setScrollOffsetPending
   , applyPendingScrollOffset
   -- Scroll commands
@@ -109,10 +111,12 @@ module NanoUI.Internal.Context
   , scrollIntoView
   , scrollRectIntoView
   -- Scroll glide
+  , noteWheelPrecise
   , applyScrollTarget
   , scrollTargetOffset
   , scrollGliding
   , clampScrollGlide
+  , cancelScrollGlide
   , clampScrollOffset
   , stepScrollGlides
   -- Animations ("NanoUI.Internal.Context.Animation")

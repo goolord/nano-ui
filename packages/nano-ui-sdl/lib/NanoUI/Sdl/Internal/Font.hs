@@ -15,6 +15,8 @@ module NanoUI.Sdl.Internal.Font
   , destroySdlFontCache
   , sdlFontCacheSource
   , sdlFontCacheMonoSource
+  , sdlFontCacheBasePt
+  , sanitizeBasePt
   , withSdlFontCache
   ) where
 
@@ -40,6 +42,8 @@ import NanoUI.Ttf.Internal.Font
   , embeddedFontSource
   , fontSourceLabel
   , glyphAtlasHandle
+  , sanitizeBasePt
+  , sdlFontCacheBasePt
   , sdlFontCacheMonoSource
   , sdlFontCacheSource
   , ttfCloseFont

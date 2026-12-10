@@ -24,7 +24,9 @@ module NanoUI.Internal.Context.Scroll
   , placeScrollContent
   , beginScrollMetrics
   , getScrollOffsetIn
+  , storedScrollOffsetIn
   , setScrollOffsetIn
+  , writeScrollOffsetIn
   , setScrollOffsetPending
   , applyPendingScrollOffset
     -- * Commands
@@ -38,12 +40,13 @@ module NanoUI.Internal.Context.Scroll
   , scrollIntoView
   , scrollRectIntoView
     -- * Glide
+  , noteWheelPrecise
   , applyScrollTarget
   , scrollTargetOffset
   , scrollGliding
   , clampScrollGlide
+  , cancelScrollGlide
   , clampScrollOffset
-
   , stepScrollGlides
   ) where
 
@@ -51,8 +54,8 @@ import Control.Monad (forM_, unless, when)
 import Data.IORef (modifyIORef', readIORef, writeIORef)
 import Data.IntMap.Strict qualified as IM
 import Data.IntSet qualified as IS
-
 import Data.Maybe (fromMaybe)
+import GHC.Clock (getMonotonicTime)
 import NanoUI.Internal.Context.Core (damageWidget, modifyStore, getPrevRect, getStore, publishLayoutSlots, recordLayoutRead, setStore, writeSlots)
 import NanoUI.Internal.Context.Types
 import NanoUI.Internal.Draw qualified as Draw
@@ -316,9 +319,14 @@ applyPendingScrollOffset ctx wid axes = do
       writeIORef (ctxStore ctx) $! deleteSpec slotScrollPending key store
       setScrollOffsetIn ctx wid axes off
 
--- | This scroller's offset in window axes.
+-- | This scroller's pixel-snapped offset in window axes.
 getScrollOffsetIn :: Context -> WidgetId -> ScrollAxes -> IO V2
 getScrollOffsetIn ctx wid axes = swapAxes axes <$> getScrollOffset2D ctx wid
+
+-- | This scroller's raw (unsnapped) stored offset in window axes, so sub-pixel
+-- trackpad deltas and spring integration accumulate without grid rounding.
+storedScrollOffsetIn :: Context -> WidgetId -> ScrollAxes -> IO V2
+storedScrollOffsetIn ctx wid axes = swapAxes axes . storedScrollOffset (intKey wid) <$> getStore ctx
 
 -- | Set a scroller's offset in window axes and cancel any active glide. A 1D
 -- scroller ignores the inactive axis.
@@ -327,6 +335,8 @@ setScrollOffsetIn ctx wid axes off = do
   cancelScrollGlide ctx wid
   writeScrollOffsetIn ctx wid axes off
 
+-- | Write a scroller's offset in window axes without cancelling an active
+-- glide. A 1D scroller ignores the inactive axis.
 writeScrollOffsetIn :: Context -> WidgetId -> ScrollAxes -> V2 -> IO ()
 writeScrollOffsetIn ctx wid axes off
   | axes == ScrollAxisXY = writeScrollOffset2D ctx wid off
@@ -369,8 +379,11 @@ scrollPages ctx wid (V2 px py) = scrollToward ctx wid $ \m ->
   let Rect _ _ vw vh = scrollViewport m in headedBy ctx wid m (V2 (px * vw) (py * vh))
 
 -- | Where the scroller is headed ('scrollTargetOffset'), moved by @delta@.
+-- Uses the unsnapped stored offset as fallback so sub-pixel deltas accumulate.
 headedBy :: Context -> WidgetId -> ScrollMetrics -> V2 -> IO V2
-headedBy ctx wid m delta = (`v2Add` delta) <$> scrollTargetOffset ctx wid (scrollOffset m)
+headedBy ctx wid m delta = do
+  raw <- storedScrollOffsetIn ctx wid (scrollAxes m)
+  (`v2Add` delta) <$> scrollTargetOffset ctx wid raw
 
 -- | Scroll back to the top (and left).
 scrollToStart :: Context -> WidgetId -> ScrollBehavior -> IO ()
@@ -446,19 +459,77 @@ scrollToward ctx wid pick behavior = do
 -- Glide
 -- =============================================================================
 
--- | Move a scroller to a clamped window-axis target, starting a smooth glide
--- when @behavior@ is 'ScrollSmooth' and 'scrollSmoothTime' is positive.
+-- | Whether @smooth@ is a positive finite settling time in seconds.
+{-# INLINE hasSmoothTime #-}
+hasSmoothTime :: Float -> Bool
+hasSmoothTime smooth = smooth > 0 && not (isInfinite smooth)
+
+-- | Window (seconds) after a fractional wheel delta during which whole deltas
+-- are still treated as part of a precise trackpad stream rather than discrete
+-- mouse-wheel notches.
+preciseWheelWindow :: Double
+preciseWheelWindow = 0.15
+
+-- | Whether a wheel delta carries a fractional component (emitted by trackpads
+-- and precision touchpads, unlike notched scroll wheels).
+isFractionalWheel :: V2 -> Bool
+isFractionalWheel (V2 x y) = not (isWhole x && isWhole y)
+  where
+    isWhole v = not (abs v < 1e6) || abs (v - fromIntegral (round v :: Int)) < 1e-3
+
+-- | Classify a non-zero wheel delta as precise (trackpad / precision touchpad)
+-- or discrete (notched mouse wheel), updating the context's recent-precise
+-- window. When smooth scrolling is off ('scrollSmoothTime' <= 0), skips the
+-- clock read and answers 'True'.
+noteWheelPrecise :: Context -> V2 -> IO Bool
+noteWheelPrecise ctx delta = do
+  st <- readIORef (ctxScrollState ctx)
+  if not (hasSmoothTime (scrollSmoothTime (ssTuning st)))
+    then pure True
+    else do
+      now <- getMonotonicTime
+      if isFractionalWheel delta
+        then do
+          writeIORef (ctxScrollState ctx) $! st {ssPreciseAt = now}
+          pure True
+        else
+          pure (ssPreciseAt st > 0 && now - ssPreciseAt st < preciseWheelWindow)
+
+-- | Move a scroller to a clamped window-axis target, starting or retargeting a
+-- smooth critically-damped spring glide when @behavior@ is 'ScrollSmooth' and
+-- 'scrollSmoothTime' is positive. Retargeting a glide in flight preserves its
+-- continuous position and velocity so rapid flicks and reversals stay C1-smooth.
 applyScrollTarget :: Context -> WidgetId -> ScrollAxes -> V2 -> ScrollBehavior -> IO ()
 applyScrollTarget ctx wid axes target0 behavior = do
   st <- readIORef (ctxScrollState ctx)
-  cur <- getScrollOffsetIn ctx wid axes
-  let target = projectAxes axes target0
-      instant = behavior == ScrollInstant || scrollSmoothTime (ssTuning st) <= 0
-  if instant || nearOffset (projectAxes axes cur) target
+  rawCur <- storedScrollOffsetIn ctx wid axes
+  let key = intKey wid
+      target = projectAxes axes target0
+      instant = behavior == ScrollInstant || not (hasSmoothTime (scrollSmoothTime (ssTuning st)))
+  if instant
     then setScrollOffsetIn ctx wid axes target
-    else
-      writeIORef (ctxScrollState ctx) $!
-        st {ssGlides = IM.insert (intKey wid) (ScrollGlide wid target axes) (ssGlides st)}
+    else case IM.lookup key (ssGlides st) of
+      Just g ->
+        writeIORef (ctxScrollState ctx) $!
+          st
+            { ssGlides =
+                IM.insert
+                  key
+                  g
+                    { sgPos = projectAxes axes (sgPos g)
+                    , sgVel = projectAxes axes (sgVel g)
+                    , sgTarget = target
+                    , sgAxes = axes
+                    }
+                  (ssGlides st)
+            }
+      Nothing ->
+        let start = projectAxes axes rawCur
+         in if nearOffset start target
+              then setScrollOffsetIn ctx wid axes target
+              else
+                writeIORef (ctxScrollState ctx) $!
+                  st {ssGlides = IM.insert key (ScrollGlide wid start (V2 0 0) target axes) (ssGlides st)}
 
 -- | Where the scroller is headed: the glide's target if one is in flight, and
 -- @fallback@ (normally the current offset) if not. Deltas add onto this so
@@ -473,14 +544,28 @@ scrollGliding :: Context -> WidgetId -> IO Bool
 scrollGliding ctx wid =
   IM.member (intKey wid) . ssGlides <$> readIORef (ctxScrollState ctx)
 
--- | Clamp an active glide's target to a newly measured range. Without this,
--- shrinking the content mid-glide (e.g. filtering a list) leaves the glide
--- coasting past the new end.
+-- | Clamp an active glide's target and continuous position to a newly measured
+-- range. Without this, shrinking the content mid-glide (e.g. filtering a list)
+-- leaves the glide coasting past the new end.
 clampScrollGlide :: Context -> WidgetId -> V2 -> IO ()
 clampScrollGlide ctx wid range = modifyGlides ctx (IM.adjust clampGlide (intKey wid))
   where
-    clampGlide g = g {sgTarget = projectAxes (sgAxes g) (clampScrollOffset range (sgTarget g))}
+    clampGlide g =
+      let axes = sgAxes g
+          target' = projectAxes axes (clampScrollOffset range (sgTarget g))
+          V2 px py = sgPos g
+          V2 vx vy = sgVel g
+          V2 rx ry = projectAxes axes range
+          (px', vx') = clampPos px vx rx
+          (py', vy') = clampPos py vy ry
+       in g {sgPos = V2 px' py', sgVel = V2 vx' vy', sgTarget = target'}
+    clampPos p v hi
+      | hi <= 0 = (0, 0)
+      | p < 0 = (0, max 0 v)
+      | p > hi = (hi, min 0 v)
+      | otherwise = (p, v)
 
+-- | Cancel any active smooth-scroll glide for @wid@.
 cancelScrollGlide :: Context -> WidgetId -> IO ()
 cancelScrollGlide ctx wid = modifyGlides ctx (IM.delete (intKey wid))
 
@@ -489,40 +574,64 @@ modifyGlides ctx f =
   modifyIORef' (ctxScrollState ctx) $ \st ->
     if IM.null (ssGlides st) then st else st {ssGlides = f (ssGlides st)}
 
--- | Advance every glide by @dt@ seconds. Each one covers the same fraction of
--- what is left every second, so a long throw starts fast and eases in, and at
--- least a pixel a frame so a glide cannot stall on the pixel grid the offsets
--- snap to.
+-- | Advance every glide by @dt@ seconds using an analytical critically-damped
+-- spring whose 95% settling time from rest is 'scrollSmoothTime'
+-- (@(1 + wT) * exp (-wT) = 0.05@ at @wT = 4.74386@). Unconditionally stable
+-- for any @dt@, zero overshoot from rest, C1-smooth velocity across retargets,
+-- and settles within a quarter physical pixel so idle animations stop cleanly.
 stepScrollGlides :: Context -> Float -> IO ()
 stepScrollGlides ctx dt = do
   st <- readIORef (ctxScrollState ctx)
   unless (IM.null (ssGlides st)) $ do
-    let alpha = glideAlpha (scrollSmoothTime (ssTuning st)) dt
-    live <- IM.traverseMaybeWithKey (const (stepGlide ctx alpha)) (ssGlides st)
+    scale <- Draw.getDrawSnapScale (ctxDrawArena ctx)
+    store <- getStore ctx
+    let smooth = scrollSmoothTime (ssTuning st)
+        posEps = 0.25 / (if scale > 1 then scale else 1)
+    live <- IM.traverseMaybeWithKey (const (stepGlide ctx store smooth dt posEps)) (ssGlides st)
     modifyIORef' (ctxScrollState ctx) $ \s -> s {ssGlides = live}
 
--- | Fraction of the remaining distance a glide covers in @dt@ seconds.
--- 'scrollSmoothTime' is the time to cover all but a twentieth of it.
-glideAlpha :: Float -> Float -> Float
-glideAlpha smooth dt
-  | smooth <= 0 || dt <= 0 = 1
-  | otherwise = clamp 0 1 (1 - exp (negate (3 * dt / smooth)))
+-- | Natural frequency times settling time for a critically-damped spring to
+-- cover 95% of its distance from rest: @(1 + 4.74386) * exp (-4.74386) = 0.05@.
+springSettlingOmega :: Float
+springSettlingOmega = 4.74386
 
--- | Move a glide one step, and drop it once it lands.
-stepGlide :: Context -> Float -> ScrollGlide -> IO (Maybe ScrollGlide)
-stepGlide ctx alpha g@(ScrollGlide wid target axes) = do
-  cur <- projectAxes axes <$> getScrollOffsetIn ctx wid axes
-  let next = V2 (stepAxis (v2X cur) (v2X target)) (stepAxis (v2Y cur) (v2Y target))
-  writeScrollOffsetIn ctx wid axes next
-  pure (if nearOffset next target then Nothing else Just g)
+-- | Integrate one glide step and drop it once both axes have settled.
+stepGlide :: Context -> WidgetStore -> Float -> Float -> Float -> ScrollGlide -> IO (Maybe ScrollGlide)
+stepGlide ctx store smooth dt posEps (ScrollGlide wid pos vel target axes)
+  | not (hasSmoothTime smooth) || not (dt > 0) || isInfinite dt = do
+      writeScrollOffsetIn ctx wid axes target
+      pure Nothing
+  | otherwise = do
+      let mRange = lookupSpec slotScrollRange (intKey wid) store
+          (px', vx', doneX) = stepAxis (v2X pos) (v2X vel) (v2X target) (v2X <$> mRange)
+          (py', vy', doneY) = stepAxis (v2Y pos) (v2Y vel) (v2Y target) (v2Y <$> mRange)
+          next = V2 px' py'
+          nextVel = V2 vx' vy'
+      writeScrollOffsetIn ctx wid axes next
+      pure (if doneX && doneY then Nothing else Just (ScrollGlide wid next nextVel target axes))
   where
-    stepAxis c t
-      | abs (t - c) <= 1 = t
+    omega = springSettlingOmega / smooth
+    wt = omega * dt
+    e = exp (negate wt)
+    velEps = 1.0
+    stepAxis c v t0 mMax
+      | wt > 40 = (t, 0, True)
       | otherwise =
-          let moved = c + (t - c) * alpha
-           in if abs (moved - c) < 1
-                then c + signum (t - c)
-                else moved
+          let d = c - t
+              b = v + omega * d
+              d' = e * (d + b * dt)
+              v0 = e * (v - omega * b * dt)
+              p0 = t + d'
+              (p1, v1)
+                | Just hi <- mMax, hi <= 0 = (0, 0)
+                | p0 < 0 = (0, max 0 v0)
+                | Just hi <- mMax, p0 > hi = (hi, min 0 v0)
+                | otherwise = (p0, v0)
+           in if abs (p1 - t) <= posEps && abs v1 <= velEps
+                then (t, 0, True)
+                else (p1, v1, False)
+      where
+        t = maybe (max 0 t0) (\hi -> clamp 0 (max 0 hi) t0) mMax
 
 nearOffset :: V2 -> V2 -> Bool
 nearOffset (V2 ax ay) (V2 bx by) = abs (ax - bx) <= 0.01 && abs (ay - by) <= 0.01

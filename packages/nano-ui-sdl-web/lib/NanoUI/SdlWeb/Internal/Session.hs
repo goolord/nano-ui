@@ -474,9 +474,12 @@ syncWeb env ctx inp = do
           if fontChanged
             then resolveWebFont (weHost env) requested
             else sdlFontCacheSource (weFonts env)
-        writeIORef (weFontApplied env) requested
+        monoSource <- sdlFontCacheMonoSource (weFonts env)
+        basePt <- sdlFontCacheBasePt (weFonts env)
         let attachClip c = withClipboard c (readClipboard (weHost env)) (writeClipboard (weHost env))
-        syncSdlFontCache (weFonts env) ctx source attachClip
+        synced <- syncSdlFontCache (weFonts env) ctx source monoSource basePt attachClip
+        writeIORef (weFontApplied env) requested
+        pure synced
       else pure ctx
   backing <- readIORef (weBacking env)
   unless (backing == (pw, ph)) $ do

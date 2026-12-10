@@ -43,6 +43,10 @@ data SdlEnv = SdlEnv
   , sdlBatch :: RenderBatch
   , sdlFontRequestRef :: !(IORef NanoUIFont)
   , sdlFontAppliedRef :: !(IORef NanoUIFont)
+  , sdlMonoFontRequestRef :: !(IORef NanoUIFont)
+  , sdlMonoFontAppliedRef :: !(IORef NanoUIFont)
+  , sdlFontSizeRequestRef :: !(IORef Float)
+  , sdlFontSizeAppliedRef :: !(IORef Float)
   , sdlForcedScale :: !(Maybe Float)
   -- ^ NANO_FORCE_SCALE override of the pixel density, read at startup.
   , sdlScaleRef :: IORef Float

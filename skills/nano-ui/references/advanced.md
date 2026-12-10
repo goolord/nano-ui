@@ -97,7 +97,7 @@ Use `table'` / `tableConfigured'` when you need `TableResponse` (column reorder,
   ```
 
 - **External links:** `openUrl` opens a URL or path via the OS default handler (in `IO`). Always validate the URL scheme when opening untrusted content.
-- **Low-level session access:** `askSdlEnv` returns the `SdlEnv` needed for direct `IO` operations (always call on the display thread). Most apps never need it because `setSdlUiScale`, `setSdlUiFont`, and `windowCaption` work directly as view actions.
+- **Low-level session access:** `askSdlEnv` returns the `SdlEnv` needed for direct `IO` operations (always call on the display thread). Most apps never need it because `setSdlUiScale`, `setSdlUiFont`, `setSdlMonoFont`, `setSdlUiFontSize`, and `windowCaption` work directly as view actions.
 
 ### WebAssembly (`nano-ui-sdl-web`)
 

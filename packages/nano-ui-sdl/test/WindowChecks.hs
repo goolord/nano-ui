@@ -35,9 +35,11 @@ import SDL3.Sys.Bindgen.Events
   , SDL_WindowEvent (SDL_WindowEvent)
   )
 import SDL3.Sys.Bindgen.Events qualified as Events
+import SDL3.Sys.Bindgen.Hints (sDL_HINT_MAC_PRESS_AND_HOLD, sDL_HINT_MAC_SCROLL_MOMENTUM)
 import SDL3.Sys.Bindgen.Mouse (sDL_BUTTON_MIDDLE, sDL_BUTTON_X1)
 import SDL3.Sys.Bindgen.Runtime.PtrConst qualified as PtrConst
 import SDL3.Sys.Events (pushEventSafe)
+import SDL3.Sys.Hints (getHintBoolean)
 import SDL3.Sys.Render (setRenderVSyncSafe)
 import SDL3.Sys.Video
   (getWindowFlags, getWindowMaximumSize, getWindowMinimumSize, getWindowOpacity, getWindowSize, getWindowTitle)
@@ -65,6 +67,7 @@ windowChecks drivers gpu = do
   resizeFailureCheck
   resizeChecks
   uiScaleNaNCheck
+  macosHintsCheck
   dialogStateChecks
   putStrLn ("SDL window options, screenshots and transparency (" ++ drivers ++ "): ok")
 
@@ -434,6 +437,20 @@ alphasOf c shot = [p !! 3 | p <- pixelsOf shot, take 3 p == map fromIntegral [co
 solidBox :: Color -> NanoUI ()
 solidBox c =
   void (drawingVersioned (fromIntegral (colorToWord32 c)) (fixedWH 40 20) (\r -> smallArrayFromList [FillRect r c]))
+
+-- | 'withSdl' sets macOS key-repeat and scroll-momentum hints at normal
+-- priority (unless overridden in the environment).
+macosHintsCheck :: IO ()
+macosHintsCheck =
+  session options (colorRGBA 0 0 0 255) $ \_ _ -> do
+    envPah <- lookupEnv "SDL_MAC_PRESS_AND_HOLD"
+    envMom <- lookupEnv "SDL_MAC_SCROLL_MOMENTUM"
+    when (isNothing envPah) $ do
+      pah <- BS.useAsCString sDL_HINT_MAC_PRESS_AND_HOLD (\p -> getHintBoolean (PtrConst.unsafeFromPtr p) True)
+      require "withSdl disables macOS press-and-hold by default" (not pah)
+    when (isNothing envMom) $ do
+      mom <- BS.useAsCString sDL_HINT_MAC_SCROLL_MOMENTUM (\p -> getHintBoolean (PtrConst.unsafeFromPtr p) False)
+      require "withSdl enables macOS scroll momentum by default" mom
 
 -- | A screenshot is answered after its frame is drawn (a skipped frame
 -- returns what is on screen), and answering requests another frame. In a

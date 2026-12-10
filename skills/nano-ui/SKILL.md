@@ -200,7 +200,7 @@ A `Theme` holds five surface `Style` records (`themeButton`, `themeInput`, `them
 - **Disabled state:** `disabledWhen cond subtree` dims controls and suppresses input while keeping layout and state intact. Read the active theme inside a view with `uiTheme`.
 - **Custom themes and visual defaults:** Define a `Palette` record and build ONE top-level `Theme` by updating `defaultTheme` or `defaultLightTheme` (or via `themeFromBase16`), keep three surface tiers (well, shelf, controls), keep one border owner per seam (`separator`, `scrollBare = True`, `tableBare = True`), and wrap repeated treatments in small adaptive `Theme -> Theme` helpers (`quiet`, `pillPrimary`).
 
-SDL fonts default to installed sans-serif search falling back to bundled Inter. Configure with `sdlAppFont = FontSearch ["Segoe UI"]`, `sdlAppMonoFont = FontSearch ["Cascadia Mono"]`, `sdlAppFontSize`, and swap mid-session with `setSdlUiFont`. Set `sdlAppUiScale = 0` on Windows to track desktop scaling.
+SDL fonts default to installed sans-serif search falling back to bundled Inter. Configure with `sdlAppFont = FontSearch ["Segoe UI"]`, `sdlAppMonoFont = FontSearch ["Cascadia Mono"]`, `sdlAppFontSize`, and swap mid-session with `setSdlUiFont`, `setSdlMonoFont`, and `setSdlUiFontSize`. Set `sdlAppUiScale = 0` on Windows to track desktop scaling.
 
 ## Keyboard, mouse, and focus
 

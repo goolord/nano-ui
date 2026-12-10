@@ -15,11 +15,12 @@ import Data.Word (Word32)
 import NanoUI
 import NanoUI.Backend
 import NanoUI.Backend.Sdl
-  ( NanoUIFont (..), SdlDebugSnapshot (..), SdlOptions (..), defaultSdlOptions, sdlDebugSnapshot, syncDisplay
-  , withSdl, withSdlBench
+  ( NanoUIFont (..), SdlDebugSnapshot (..), SdlOptions (..), defaultSdlOptions, sdlDebugSnapshot
+  , setSdlMonoFont, setSdlUiFont, setSdlUiFontSize, syncDisplay, withSdl, withSdlBench
   )
-import NanoUI.Internal.Context (ctxResolveFont, ctxResolveMeasure)
-import NanoUI.Sdl.Internal.Window (sdlFontRequestRef)
+import NanoUI.Internal.Context (ctxFontSize, ctxResolveFont, ctxResolveMeasure)
+import NanoUI.Ttf.Internal.Font (FontSource (..), sdlFontCacheBasePt, sdlFontCacheMonoSource)
+import NanoUI.Sdl.Internal.Window (sdlFontCache, sdlFontRequestRef)
 import NanoUI.Testing (textIndexAtX)
 import NanoUI.Testing.Runner (check, runChecks)
 import NanoUI.Ttf.Internal.Inter (fontInterBytes)
@@ -128,10 +129,46 @@ sessionFontChecks ctx0 failed = do
     -- readout names the font drawn, not the one asked for.
     let missing = fixtures </> "NanoMissing.ttf"
     writeIORef (sdlFontRequestRef env) (FontFilePath missing)
-    _ <- syncDisplay fromFile env emptyInput
+    (afterMissing, _) <- syncDisplay fromFile env emptyInput
     shown <- dbgFontPath <$> sdlDebugSnapshot env
     check failed "the debug readout names the font drawn" (shown /= missing)
-    pure (fresh, prepared, measured, freshQuad)
+    -- Switching monospace font live reloads the mono face without restarting.
+    (oldMono, _) <- ctxResolveFont afterMissing 16 WeightNormal FontStyleNormal FontMono
+    _ <- runFrame afterMissing emptyInput (setSdlMonoFont (FontFilePath regularFile))
+    (afterMono, _) <- syncDisplay afterMissing env emptyInput
+    expectClosed failed "a replaced mono font rejects drawing" (drawShaped oldMono text)
+    monoSrc <- sdlFontCacheMonoSource (sdlFontCache env)
+    check failed "setSdlMonoFont updates the cache's mono source" (monoSrc == FontFromPath regularFile)
+    (newMono, _) <- ctxResolveFont afterMono 16 WeightNormal FontStyleNormal FontMono
+    monoQuad <- drawShaped newMono text
+    check failed "replacement mono font draws shaped glyphs" (monoQuad /= Nothing)
+    -- Switching base UI font size live updates metrics and ignores invalid sizes.
+    baseH16 <- fmLineHeight . fst <$> ctxResolveFont afterMono 0 WeightNormal FontStyleNormal FontRegular
+    _ <- runFrame afterMono emptyInput (setSdlUiFontSize 24)
+    (sized24, _) <- syncDisplay afterMono env emptyInput
+    basePt24 <- sdlFontCacheBasePt (sdlFontCache env)
+    baseH24 <- fmLineHeight . fst <$> ctxResolveFont sized24 0 WeightNormal FontStyleNormal FontRegular
+    check failed "setSdlUiFontSize updates context base size and cache" (near (ctxFontSize sized24) 24 && near basePt24 24)
+    check failed "larger base UI font size increases line height" (baseH24 > baseH16)
+    _ <- runFrame sized24 emptyInput (setSdlUiFontSize 0 >> setSdlUiFontSize (-8) >> setSdlUiFontSize (0 / 0) >> setSdlUiFontSize (1 / 0))
+    (still24, _) <- syncDisplay sized24 env emptyInput
+    check failed "non-positive, infinite, and NaN font sizes are ignored" (near (ctxFontSize still24) 24)
+    _ <- runFrame still24 emptyInput (setSdlUiFontSize 0.5)
+    (clamped1, _) <- syncDisplay still24 env emptyInput
+    check failed "positive font sizes below 1 clamp to 1" (near (ctxFontSize clamped1) 1)
+    -- Missing mono font falls back cleanly, and sans + mono + size can all
+    -- update together in a single syncDisplay pass.
+    _ <- runFrame clamped1 emptyInput (setSdlUiFont (FontFilePath regularFile) >> setSdlMonoFont (FontFilePath missing) >> setSdlUiFontSize 18)
+    (combined, _) <- syncDisplay clamped1 env emptyInput
+    combPt <- sdlFontCacheBasePt (sdlFontCache env)
+    combMonoSrc <- sdlFontCacheMonoSource (sdlFontCache env)
+    (combMono, _) <- ctxResolveFont combined 0 WeightNormal FontStyleNormal FontMono
+    combQuad <- drawShaped combMono text
+    check failed "combined sans/mono/size reload updates size and falls back missing mono" $
+      near (ctxFontSize combined) 18 && near combPt 18 && combMonoSrc /= FontFromPath missing && combQuad /= Nothing
+    -- Return fresh handle from still-live context for post-close safety checks.
+    (finalFont, _) <- resolve combined WeightNormal FontStyleNormal
+    pure (finalFont, prepared, measured, freshQuad)
   -- Pure metric and quad values stay safe after the native font, atlas and
   -- session close; native effects fail before dereferencing.
   afterClose <- evaluate (lineWidth snapshot text)

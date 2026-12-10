@@ -19,6 +19,7 @@ import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Maybe (fromMaybe, isJust)
 import Data.Primitive.PrimArray (readPrimArray)
 import NanoUI.Internal.Context
+import NanoUI.Internal.Draw qualified as Draw
 import NanoUI.Internal.Frame.Hit (overlayHitAllowed, overlayHitRoot, passesPointer)
 import NanoUI.Internal.Frame.Node (childPaintClip, readScrollNode)
 import NanoUI.Internal.Layout.ScrollGeometry
@@ -30,7 +31,7 @@ import NanoUI.Internal.Input
 import NanoUI.Internal.Layout.Arena
 import NanoUI.Internal.Layout.Solve (scrollBarSlotOf)
 import NanoUI.Internal.Style (Flow (..), Padding (..), PointerMode (..))
-import NanoUI.Internal.Types (Rect (..), Size (..), V2 (..), rectContains, rectInflate, rectIntersect, rectUnion, writeRectAt)
+import NanoUI.Internal.Types (Rect (..), Size (..), V2 (..), onGrid, rectContains, rectInflate, rectIntersect, rectUnion, writeRectAt)
 import NanoUI.Internal.WidgetText (containerFlagClip, hasFlag)
 
 -- | Offset every node by its enclosing scrollers and set its clip. The root
@@ -151,18 +152,26 @@ updateScrollNodeOffset ctx a idx rect = do
   when owner $ applyPendingScrollOffset ctx wid axes
   -- An offset set outright before this layout, or left over from
   -- content that has since shrunk, is held to the range the content
-  -- has now, on the axes this scroller owns. Only the node that owns the
-  -- id this frame holds it: another with the same id (a table's frozen
-  -- pane, whose range lacks the body's bar lane) would hold the body short
-  -- of its end.
-  cur@(V2 cx cy) <- getScrollOffsetIn ctx wid axes
+  -- has now, on the axes this scroller owns. Clamp the unsnapped stored
+  -- offset before pixel snapping so a fractional range never looks out of
+  -- bounds after rounding, and update the store without cancelling a glide
+  -- that 'cacheScrollMetrics' already clamped via 'clampScrollGlide'.
+  -- Only the node that owns the id this frame holds it: another with the
+  -- same id (a table's frozen pane, whose range lacks the body's bar lane)
+  -- would hold the body short of its end.
+  raw@(V2 rx ry) <- storedScrollOffsetIn ctx wid axes
   let
-    V2 hx hy = clampScrollOffset range cur
+    V2 hx hy = clampScrollOffset range raw
     held = case axes of
-      ScrollAxisY -> V2 cx hy
-      ScrollAxisX -> V2 hx cy
+      ScrollAxisY -> V2 rx hy
+      ScrollAxisX -> V2 hx ry
       ScrollAxisXY -> V2 hx hy
-    V2 ox oy = if owner then held else cur
+    V2 effX effY = if owner then held else raw
+  when (owner && held /= raw) $ writeScrollOffsetIn ctx wid axes held
+  s <- Draw.getDrawSnapScale (ctxDrawArena ctx)
+  let
+    ox = onGrid s effX
+    oy = onGrid s effY
     -- A 1D scroller moves its content on its own axis only: the other
     -- slot can hold an offset for one sharing its id (a frozen pane
     -- follows its table's body down, not across).
@@ -170,7 +179,6 @@ updateScrollNodeOffset ctx a idx rect = do
       ScrollAxisY -> (0, oy)
       ScrollAxisX -> (ox, 0)
       ScrollAxisXY -> (ox, oy)
-  when (owner && held /= cur) $ setScrollOffsetIn ctx wid axes held
   when owner $ placeScrollContent ctx wid dx dy
   pure (dx, dy)
 
@@ -200,23 +208,25 @@ updateScrollWheel ctx inp = do
   -- A wheel over an open dropdown or the text-edit menu never gets here: the
   -- combo widget scrolls its own list, and the scroller under it stays put.
   when (wheelY /= 0 || wheelX /= 0) $ do
+    precise <- noteWheelPrecise ctx scroll
+    let behavior = if precise then ScrollInstant else ScrollSmooth
     mNode <- findScrollNodeUnderMouse ctx (inputWindowSize inp) (inputMousePos inp)
     forM_ mNode $ \idx -> do
       wid <- getWidgetId (ctxNodeArena ctx) idx
-      V2 rangeX rangeY <- applyScrollWheelDelta ctx wid scroll
+      V2 rangeX rangeY <- applyScrollWheelDelta ctx wid scroll behavior
       -- Pass on only the axes this scroller cannot move. A bare one, a tab
       -- strip, pages on the vertical wheel itself and passes on nothing.
       nt <- getNodeType (ctxNodeArena ctx) idx
       bare <- if isScrollNode nt then scrollBare . snConfig <$> readScrollNode (ctxNodeArena ctx) idx else pure False
       unless bare $
-        applyCrossAxisScroll ctx idx (inputMousePos inp) (V2 (if rangeX > 0 then 0 else wheelX) (if rangeY > 0 then 0 else wheelY))
+        applyCrossAxisScroll ctx idx (inputMousePos inp) (V2 (if rangeX > 0 then 0 else wheelX) (if rangeY > 0 then 0 else wheelY)) behavior
 
 -- Nested 2D: apply the unused axis to a paired scroller that runs the other
 -- way, or either way when one of the two is 2D: the nearest one above in the
 -- same panel, else one inside, under @mouse@ if one is. Do not walk past a
 -- panel or a floating node (window, modal, popup) into the page scroller.
-applyCrossAxisScroll :: Context -> NodeIdx -> V2 -> V2 -> IO ()
-applyCrossAxisScroll ctx@Context {ctxNodeArena = na} idx mouse scroll = do
+applyCrossAxisScroll :: Context -> NodeIdx -> V2 -> V2 -> ScrollBehavior -> IO ()
+applyCrossAxisScroll ctx@Context {ctxNodeArena = na} idx mouse scroll behavior = do
   dir <- getDirection na idx
   let is2D i = isScrollStyle2D <$> getStyleIdx na i
   self2D <- getNodeType na idx >>= \nt -> if nt == NodeTextArea then pure True else is2D idx
@@ -245,7 +255,7 @@ applyCrossAxisScroll ctx@Context {ctxNodeArena = na} idx mouse scroll = do
   -- One under the pointer whose content fits takes the axis as a no-op,
   -- rather than one elsewhere on the page.
   target <- maybe (inside True idx >>= maybe (inside False idx) (pure . Just)) (pure . Just) up
-  forM_ target $ \wid -> applyScrollWheelDelta ctx wid scroll
+  forM_ target $ \wid -> applyScrollWheelDelta ctx wid scroll behavior
 
 -- | Node owning scroller @wid@: its text area, or the first scroll container
 -- with that id that the predicate does not rule out (table slave panes share
@@ -286,19 +296,26 @@ wheelAxesRange ctx@Context {ctxNodeArena = na} wid = do
 
 -- | Scroll @wid@ by the wheel and return its offset range, zero when it has
 -- no node.
-applyScrollWheelDelta :: Context -> WidgetId -> V2 -> IO V2
-applyScrollWheelDelta ctx wid (V2 wheelX wheelY) = do
+applyScrollWheelDelta :: Context -> WidgetId -> V2 -> ScrollBehavior -> IO V2
+applyScrollWheelDelta ctx wid (V2 wheelX wheelY) behavior = do
   mGeom <- wheelAxesRange ctx wid
   fmap (fromMaybe (V2 0 0)) . forM mGeom $ \(axes, range) -> do
-    step <- resolveScrollStep ctx wid
-    cur <- getScrollOffsetIn ctx wid axes
-    -- Notches land on where the scroller is headed, not on where it is, so
-    -- a flick mid-glide adds to the throw instead of restarting it.
-    base@(V2 baseX baseY) <- scrollTargetOffset ctx wid cur
-    let
-      next = clampScrollOffset range (V2 (baseX + wheelX * step) (baseY + wheelY * step))
-    unless (next == base && next == cur) $
-      applyScrollTarget ctx wid axes next ScrollSmooth
+    let onAxes (V2 x y) = case axes of
+          ScrollAxisY -> V2 0 y
+          ScrollAxisX -> V2 x 0
+          ScrollAxisXY -> V2 x y
+    when (onAxes (V2 wheelX wheelY) /= V2 0 0) $ do
+      step <- resolveScrollStep ctx wid
+      cur <- onAxes <$> storedScrollOffsetIn ctx wid axes
+      -- Notches land on where the scroller is headed, not on where it is, so
+      -- a flick mid-glide adds to the throw instead of restarting it. Precise
+      -- trackpad deltas apply from the live offset so they stay 1:1 with fingers.
+      target0 <- scrollTargetOffset ctx wid cur
+      let
+        V2 baseX baseY = if behavior == ScrollInstant then cur else target0
+        next = clampScrollOffset range (V2 (baseX + wheelX * step) (baseY + wheelY * step))
+      unless (next == target0 && next == cur) $
+        applyScrollTarget ctx wid axes next behavior
     pure range
 
 findScrollNodeUnderMouse :: Context -> Size -> V2 -> IO (Maybe NodeIdx)
@@ -474,7 +491,9 @@ tryStartScrollDrag ctx inp = do
         along (V2 mx my) = if dir == DirColumn then my else mx
         onThumb = rectContains (sbThumb layout) mouse
         grab = if onThumb then along mouse - along (V2 tx ty) else along (V2 tw th) / 2
-      unless onThumb $ setOffset (scrollOffsetFromThumb dir layout grab mouse)
+      if onThumb
+        then cancelScrollGlide ctx wid
+        else setOffset (scrollOffsetFromThumb dir layout grab mouse)
       modifyInteraction ctx (\s -> s {isScrollDrag = Just (wid, dir, grab)})
 
 -- | The scrollbar whose thumb is being dragged, else the one under the

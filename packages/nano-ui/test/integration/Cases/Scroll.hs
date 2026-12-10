@@ -486,9 +486,11 @@ runScroll2DLayoutTest _ failed = do
 runScrollTuningTest :: Context -> IORef Int -> IO ()
 runScrollTuningTest ctx failed = do
   rows <- newIORef (40 :: Int)
+  extraH <- newIORef (0 :: Float)
   let ui = do
         n <- liftIO (readIORef rows)
-        fst <$> scrollArea (fillW . fixedH 80) (column (replicateM_ n (label "scroll line")))
+        eh <- liftIO (readIORef extraH)
+        fst <$> scrollArea (fillW . fixedH 80) (column (replicateM_ n (label "scroll line") >> when (eh > 0) (spacerH eh)))
   setScrollTuningIO ctx defaultScrollTuning {scrollWheelStep = 40}
   runSim ctx failed (withInput 200 120) ui $ do
     sid <- result
@@ -525,6 +527,61 @@ runScrollTuningTest ctx failed = do
     Just m <- io (getScrollMetricsIO ctx sid)
     checkGt (v2Y (scrollRange m)) 0
     check . (<= v2Y (scrollRange m) + 0.5) =<< offset
+    -- Reversing mid-glide returns smoothly to 0 without going negative.
+    io (setScrollOffsetIO ctx sid 0)
+    _ <- frameWith (\i -> i {inputScroll = V2 0 2})
+    _ <- frame
+    _ <- frameWith (\i -> i {inputScroll = V2 0 (-2)})
+    replicateM_ 40 frame
+    checkEq 0 =<< offset
+    check . not =<< gliding
+    check . not =<< io (anyAnimating ctx)
+    -- A fractional scroll range does not kill a glide leaving the bottom edge
+    -- when pixel-grid snapping rounds above the raw range.
+    io (setDrawSnapScale ctx 1)
+    io (writeIORef extraH 0.6)
+    _ <- frame
+    io (scrollToEndIO ctx sid ScrollInstant)
+    _ <- frame
+    Just mFrac <- io (getScrollMetricsIO ctx sid)
+    let fracRange = v2Y (scrollRange mFrac)
+    io (scrollByIO ctx sid (V2 0 (-2)) ScrollSmooth)
+    _ <- frameWith (\i -> i {inputDeltaTime = 1 / 240})
+    check =<< gliding
+    modifyInput (\i -> i {inputDeltaTime = 1 / 60})
+    replicateM_ 40 frame
+    offAfterFrac <- offset
+    check (abs (offAfterFrac - fromIntegral (round (fracRange - 2) :: Int)) <= 0.5)
+    check . not =<< gliding
+    io (writeIORef extraH 0)
+    _ <- frame
+    -- A trackpad scroll against the 0 boundary still cancels an active glide.
+    io (setScrollOffsetIO ctx sid 0)
+    io (scrollToIO ctx sid (V2 0 120) ScrollSmooth)
+    check =<< gliding
+    _ <- frameWith (\i -> i {inputScroll = V2 0 (-0.25)})
+    checkEq 0 =<< offset
+    check . not =<< gliding
+    check . not =<< io (anyAnimating ctx)
+    -- Fractional (trackpad) wheel deltas apply directly without starting a glide,
+    -- and sub-pixel steps accumulate across frames even with pixel-grid snapping.
+    _ <- frameWith (\i -> i {inputScroll = V2 0 0.25})
+    checkEq 15 =<< offset
+    check . not =<< gliding
+    replicateM_ 4 (frameWith (\i -> i {inputScroll = V2 0 0.005}))
+    checkEq 16 =<< offset
+    -- Non-finite scrollSmoothTime falls back to instant scrolling without
+    -- leaving an animation running.
+    io (setScrollTuningIO ctx defaultScrollTuning {scrollWheelStep = 60, scrollSmoothTime = 0 / 0})
+    io (scrollToIO ctx sid (V2 0 40) ScrollSmooth)
+    checkEq 40 =<< offset
+    check . not =<< gliding
+    check . not =<< io (anyAnimating ctx)
+    io (setScrollTuningIO ctx defaultScrollTuning {scrollWheelStep = 60, scrollSmoothTime = 1 / 0})
+    io (scrollToIO ctx sid (V2 0 80) ScrollSmooth)
+    checkEq 80 =<< offset
+    check . not =<< gliding
+    check . not =<< io (anyAnimating ctx)
 
 -- | The published metrics and the commands reading them: to the end, the
 -- start, a page, and a widget or a content rect brought into view. Brought

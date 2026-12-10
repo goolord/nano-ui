@@ -36,6 +36,8 @@ module NanoUI.Ttf.Internal.Font
   , closeEvictedFonts
   , sdlFontCacheSource
   , sdlFontCacheMonoSource
+  , sdlFontCacheBasePt
+  , sanitizeBasePt
   , withSdlFontCache
   , withTtf
   , openFontPath
@@ -745,24 +747,37 @@ data SdlFontCache = SdlFontCache
   { sfcHooks :: !FontHooks
   , sfcGlyphAtlas :: !GlyphAtlas
   -- ^ Glyph atlas shared by every font face in this cache.
-  , sfcBasePt :: !Float
+  , sfcBasePtRef :: !(IORef Float)
   , sfcScaleRef :: !(IORef Float)
-  , sfcMonoSource :: !FontSource
+  , sfcMonoSourceRef :: !(IORef FontSource)
   , sfcSansSourceRef :: !(IORef FontSource)
   , sfcBaseEntries :: !(IORef (CachedFontEntry, CachedFontEntry))
   , sfcDynamicCache :: !(IORef (IM.IntMap CachedFontEntry, [Int]))
   , sfcEvicted :: !(IORef [SdlFont])
   }
 
+-- | Normalize a base point size: non-positive, infinite, or @NaN@ falls back
+-- to 16 pt; positive sizes below 1 clamp to 1 pt.
+sanitizeBasePt :: Float -> Float
+sanitizeBasePt pt
+  | isNaN pt || isInfinite pt || pt <= 0 = 16
+  | otherwise = max 1 pt
+
 -- | Open the base sans and mono fonts at the pixel density and warm them.
 newSdlFontCache :: FontHooks -> FontSource -> FontSource -> GlyphAtlas -> Float -> IORef Float -> IO SdlFontCache
-newSdlFontCache hooks sans mono ga basePt scaleRef = do
+newSdlFontCache hooks sans mono ga basePt0 scaleRef = do
   scale <- readIORef scaleRef
+  let basePt = sanitizeBasePt basePt0
   (sans', sansEntry) <- openCachedFont hooks ga scale False sans basePt
-  (mono', monoEntry) <- openCachedFont hooks ga scale True mono basePt
+  (mono', monoEntry) <-
+    openCachedFont hooks ga scale True mono basePt
+      `onException` closeFont (cfeFont sansEntry)
   cache <-
-    SdlFontCache hooks ga basePt scaleRef mono'
-      <$> newIORef sans'
+    SdlFontCache hooks ga
+      <$> newIORef basePt
+      <*> pure scaleRef
+      <*> newIORef mono'
+      <*> newIORef sans'
       <*> newIORef (sansEntry, monoEntry)
       <*> newIORef (IM.empty, [])
       <*> newIORef []
@@ -831,8 +846,12 @@ sdlFontCacheSource :: SdlFontCache -> IO FontSource
 sdlFontCacheSource cache = readIORef (sfcSansSourceRef cache)
 
 -- | The monospace family's source.
-sdlFontCacheMonoSource :: SdlFontCache -> FontSource
-sdlFontCacheMonoSource = sfcMonoSource
+sdlFontCacheMonoSource :: SdlFontCache -> IO FontSource
+sdlFontCacheMonoSource cache = readIORef (sfcMonoSourceRef cache)
+
+-- | The base UI point size currently loaded in the cache.
+sdlFontCacheBasePt :: SdlFontCache -> IO Float
+sdlFontCacheBasePt cache = readIORef (sfcBasePtRef cache)
 
 closeCachedFonts :: GlyphAtlas -> [SdlFont] -> IO ()
 closeCachedFonts ga fonts = do
@@ -855,18 +874,21 @@ closeEvictedFonts cache = do
   evicted <- atomicModifyIORef' (sfcEvicted cache) ([],)
   not (null evicted) <$ closeCachedFonts (sfcGlyphAtlas cache) evicted
 
--- | Reopen base fonts at the current pixel density, closing old fonts only
--- after the replacements open cleanly.
-reloadSdlFontCache :: SdlFontCache -> FontSource -> IO ()
-reloadSdlFontCache cache source = do
+-- | Reopen base sans and mono fonts at @basePt0@ and the current pixel density,
+-- closing old fonts only after the replacements open cleanly.
+reloadSdlFontCache :: SdlFontCache -> FontSource -> FontSource -> Float -> IO ()
+reloadSdlFontCache cache sansSource monoSource basePt0 = do
   scale <- readIORef (sfcScaleRef cache)
-  let open grid src = openCachedFont (sfcHooks cache) (sfcGlyphAtlas cache) scale grid src (sfcBasePt cache)
-  (opened, sans) <- open False source
-  mono <- snd <$> open True (sfcMonoSource cache) `onException` closeFont (cfeFont sans)
+  let basePt = sanitizeBasePt basePt0
+      open grid src = openCachedFont (sfcHooks cache) (sfcGlyphAtlas cache) scale grid src basePt
+  (openedSans, sans) <- open False sansSource
+  (openedMono, mono) <- open True monoSource `onException` closeFont (cfeFont sans)
   (dynamic, _) <- atomicModifyIORef' (sfcDynamicCache cache) ((IM.empty, []),)
   evicted <- atomicModifyIORef' (sfcEvicted cache) ([],)
   (oldSans, oldMono) <- readIORef (sfcBaseEntries cache)
-  writeIORef (sfcSansSourceRef cache) opened
+  writeIORef (sfcBasePtRef cache) basePt
+  writeIORef (sfcSansSourceRef cache) openedSans
+  writeIORef (sfcMonoSourceRef cache) openedMono
   writeIORef (sfcBaseEntries cache) (sans, mono)
   closeCachedFonts (sfcGlyphAtlas cache) (map cfeFont (oldSans : oldMono : IM.elems dynamic) ++ evicted)
   resetGlyphAtlas cache
@@ -875,8 +897,9 @@ reloadSdlFontCache cache source = do
 withSdlFontCache :: SdlFontCache -> Context -> IO Context
 withSdlFontCache cache ctx = do
   scale <- readIORef (sfcScaleRef cache)
+  basePt <- readIORef (sfcBasePtRef cache)
   (sans, mono) <- readIORef (sfcBaseEntries cache)
-  let metrics = withFontSize (withMonoFontMetrics (withFontMetrics ctx (cfeFm sans)) (cfeFm mono)) (sfcBasePt cache)
+  let metrics = withFontSize (withMonoFontMetrics (withFontMetrics ctx (cfeFm sans)) (cfeFm mono)) basePt
   pure $
     withFontResolver
       (wrapMeasureCache scale metrics (cfeMeasure sans))
@@ -912,16 +935,22 @@ resolveCachedFont cache sz weight style var = do
 
 variantSource :: SdlFontCache -> FontVariant -> IO FontSource
 variantSource cache var
-  | var == FontMono = pure (sfcMonoSource cache)
+  | var == FontMono = readIORef (sfcMonoSourceRef cache)
   | otherwise = readIORef (sfcSansSourceRef cache)
 
 baseEntry :: SdlFontCache -> FontVariant -> IO CachedFontEntry
 baseEntry cache var = (if var == FontMono then snd else fst) <$> readIORef (sfcBaseEntries cache)
 
 getOrLoadCachedFont :: SdlFontCache -> Float -> FontVariant -> Maybe FontSource -> IO CachedFontEntry
-getOrLoadCachedFont cache sz var bold
-  | null bold && ptKey == round (sfcBasePt cache * 2) = baseEntry cache var
-  | otherwise = do
+getOrLoadCachedFont cache sz var bold = do
+  basePt <- readIORef (sfcBasePtRef cache)
+  let mono = var == FontMono
+      effPt = if sz > 0 && not (isInfinite sz) then sz else basePt
+      ptKey = max 1 (round (effPt * 2) :: Int)
+      key = ptKey * 4 + fromEnum (not (null bold)) * 2 + fromEnum mono
+  if null bold && ptKey == max 1 (round (basePt * 2))
+    then baseEntry cache var
+    else do
       (entries, order) <- readIORef (sfcDynamicCache cache)
       case IM.lookup key entries of
         Just entry -> do
@@ -938,10 +967,6 @@ getOrLoadCachedFont cache sz var bold
           writeIORef (sfcDynamicCache cache) (foldr IM.delete (IM.insert key entry entries) evicted, kept)
           modifyIORef' (sfcEvicted cache) (map cfeFont (mapMaybe (`IM.lookup` entries) evicted) ++)
           pure entry
-  where
-    mono = var == FontMono
-    ptKey = round ((if sz > 0 then sz else sfcBasePt cache) * 2) :: Int
-    key = ptKey * 4 + fromEnum (not (null bold)) * 2 + fromEnum mono
 
 -- ---------------------------------------------------------------------------
 -- SDL3_ttf FFI

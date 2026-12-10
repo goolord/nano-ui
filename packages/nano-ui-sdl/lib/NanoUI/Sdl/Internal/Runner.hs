@@ -6,6 +6,8 @@ module NanoUI.Sdl.Internal.Runner
   , askSdlDebug
   , sdlDebugSnapshot
   , setSdlUiFont
+  , setSdlMonoFont
+  , setSdlUiFontSize
   , setSdlUiScale
   , resetRenderTextures
   ) where
@@ -362,6 +364,22 @@ sdlDebugSnapshot env = do
 -- text resolver.
 setSdlUiFont :: NanoUIFont -> NanoUI ()
 setSdlUiFont = requestDisplay sdlFontRequestRef
+
+-- | Request a monospace font family. The SDL display thread resolves and
+-- applies it before the next frame, which this asks for (see
+-- 'NanoUI.Backend.Sdl.syncDisplay'), rebuilding the glyph atlas and
+-- text resolver.
+setSdlMonoFont :: NanoUIFont -> NanoUI ()
+setSdlMonoFont = requestDisplay sdlMonoFontRequestRef
+
+-- | Request a base UI font size in points (see
+-- 'NanoUI.Backend.Sdl.sdlAppFontSize'). Positive sizes below 1 clamp to 1;
+-- zero, negative, infinite, or @NaN@ values are ignored. The SDL display
+-- thread applies it before the next frame, which this asks for.
+setSdlUiFontSize :: Float -> NanoUI ()
+setSdlUiFontSize pt
+  | isNaN pt || isInfinite pt || pt <= 0 = pure ()
+  | otherwise = requestDisplay sdlFontSizeRequestRef (max 1 pt)
 
 -- | Set the UI scale (see 'NanoUI.Backend.Sdl.sdlAppUiScale'): a zoom on top
 -- of the pixel density, or zero or less to follow the display. The display

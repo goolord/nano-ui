@@ -134,14 +134,21 @@ closeCoveragePool pool =
       forM_ (psProbes st) $ \probe -> unless (probe == nullPtr) (ttfCloseFont probe)
       writeIORef (cpState pool) (Just st {psProbes = IM.empty, psChars = IM.empty})
 
--- | Reload @cache@ with @source@, install the updated font resolver onto @ctx@
--- (passing it through @decorate@ for backend hooks such as clipboard), clear
--- measurement caches, and queue a full repaint.
-syncSdlFontCache :: SdlFontCache -> Context -> FontSource -> (Context -> Context) -> IO Context
-syncSdlFontCache cache ctx source decorate = do
-  reloadSdlFontCache cache source
+-- | Reload @cache@ with @sansSource@, @monoSource@, and @basePt@, install the
+-- updated font resolver onto @ctx@ (passing it through @decorate@ for backend
+-- hooks such as clipboard), clear measurement caches, and queue a full repaint.
+syncSdlFontCache ::
+  SdlFontCache ->
+  Context ->
+  FontSource ->
+  FontSource ->
+  Float ->
+  (Context -> Context) ->
+  IO Context
+syncSdlFontCache cache ctx sansSource monoSource basePt decorate = do
+  reloadSdlFontCache cache sansSource monoSource basePt
   ctx' <- decorate <$> withSdlFontCache cache ctx
-  clearMeasureCache ctx
-  damageFull ctx
-  markDirty ctx
+  clearMeasureCache ctx'
+  damageFull ctx'
+  markDirty ctx'
   pure ctx'

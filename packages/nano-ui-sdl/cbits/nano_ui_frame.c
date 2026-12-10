@@ -30,6 +30,8 @@
  *   border highlight layer while leaving the buttons enabled in Accessibility,
  *   and suppresses AppKit's rounded window corner mask for DecorationsFrame
  *   windows so the window keeps square corners like on Windows.
+ *   nano_ui_apply_macos_defaults also registers volatile NSUserDefaults for
+ *   held-key repeat and trackpad scroll momentum after SDL_Init.
  */
 
 #ifdef _WIN32
@@ -825,6 +827,50 @@ void nano_ui_refresh_macos_frame(SDL_Window *window)
         if (style_restored) {
             nano_ui_refresh_corner_mask(nswindow, YES);
         }
+    }
+    nano_ui_pop_pool(pool);
+}
+
+/* Register volatile NSUserDefaults for macOS key repeat and trackpad scroll
+ * momentum after SDL_Init. SDL 3.2/3.3 hardcodes ApplePressAndHoldEnabled=YES,
+ * and SDL's Cocoa_RegisterApp can skip registerUserDefaults on non-nib binaries
+ * where [NSApp finishLaunching] runs before setDelegate:. Reading the SDL hints
+ * lets SDL_MAC_PRESS_AND_HOLD=1 / SDL_MAC_SCROLL_MOMENTUM=0 still override. */
+void nano_ui_apply_macos_defaults(void)
+{
+    bool press_and_hold = SDL_GetHintBoolean("SDL_MAC_PRESS_AND_HOLD", false);
+    bool scroll_momentum = SDL_GetHintBoolean("SDL_MAC_SCROLL_MOMENTUM", true);
+    Class defaults_cls = objc_getClass("NSUserDefaults");
+    Class dict_cls = objc_getClass("NSMutableDictionary");
+    Class num_cls = objc_getClass("NSNumber");
+    Class str_cls = objc_getClass("NSString");
+    if (!defaults_cls || !dict_cls || !num_cls || !str_cls) {
+        return;
+    }
+    id pool = nano_ui_push_pool();
+    id defaults = ((id (*)(Class, SEL))objc_msgSend)(
+        defaults_cls, sel_registerName("standardUserDefaults"));
+    id dict = ((id (*)(Class, SEL, unsigned long))objc_msgSend)(
+        dict_cls, sel_registerName("dictionaryWithCapacity:"), 2UL);
+    if (defaults && dict) {
+        SEL num_bool_sel = sel_registerName("numberWithBool:");
+        SEL str_sel = sel_registerName("stringWithUTF8String:");
+        SEL set_obj_sel = sel_registerName("setObject:forKey:");
+        id k_pah = ((id (*)(Class, SEL, const char *))objc_msgSend)(
+            str_cls, str_sel, "ApplePressAndHoldEnabled");
+        id v_pah = ((id (*)(Class, SEL, BOOL))objc_msgSend)(
+            num_cls, num_bool_sel, press_and_hold ? YES : NO);
+        id k_mom = ((id (*)(Class, SEL, const char *))objc_msgSend)(
+            str_cls, str_sel, "AppleMomentumScrollSupported");
+        id v_mom = ((id (*)(Class, SEL, BOOL))objc_msgSend)(
+            num_cls, num_bool_sel, scroll_momentum ? YES : NO);
+        if (k_pah && v_pah) {
+            ((void (*)(id, SEL, id, id))objc_msgSend)(dict, set_obj_sel, v_pah, k_pah);
+        }
+        if (k_mom && v_mom) {
+            ((void (*)(id, SEL, id, id))objc_msgSend)(dict, set_obj_sel, v_mom, k_mom);
+        }
+        nano_ui_msg_void_id(defaults, "registerDefaults:", dict);
     }
     nano_ui_pop_pool(pool);
 }

@@ -36,7 +36,7 @@ Check dialog completion with `pollFileDialogUi` (consumes the result and restore
 
 `sdlWindowSettings` takes core `WindowSettings` (shared with `nano-ui-rgfw`): title, logical size, position, min/max bounds, icon, window mode, transparency (`wsTransparent`), opacity, and close-request handling. Combine `sdlWindowDecorations` with `windowCaption` for frameless custom title bars, and use `captureScreenshot` or `saveScreenshot` to read back the last presented frame.
 
-Set the starting font in `SdlOptions` or switch at runtime with `setSdlUiFont`. `NanoUIFont` supports the bundled Inter default and searching installed system families by name.
+Set the starting fonts and base size in `SdlOptions` or switch at runtime with `setSdlUiFont`, `setSdlMonoFont`, and `setSdlUiFontSize`. `NanoUIFont` supports the bundled Inter default and searching installed system families by name.
 
 Views always work in logical pixels. macOS and Wayland scale per monitor automatically; on Windows, SDL reports density `1` by default, so set `sdlAppUiScale = 0` to follow the desktop scale. Recoverable render device resets rebuild textures automatically.
 

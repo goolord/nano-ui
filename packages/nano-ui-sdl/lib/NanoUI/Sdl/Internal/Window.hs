@@ -78,7 +78,7 @@ import NanoUI.Sdl.Internal.Pacing
 import NanoUI.Sdl.Internal.Screenshot (captureFrame, captureScreenshot, saveScreenshot)
 import NanoUI.Sdl.Internal.Error (sdlFail)
 import NanoUI.Sdl.Internal.Chrome.Types (clearChromeState, newChromeState)
-import NanoUI.Sdl.Internal.Frame (WindowDecorations (..), applyDecorations, decorationsBorderless, framedWindow, installWin32ResizeHook, refreshNativeFrame)
+import NanoUI.Sdl.Internal.Frame (WindowDecorations (..), applyDecorations, applyMacosDefaults, decorationsBorderless, framedWindow, installWin32ResizeHook, refreshNativeFrame)
 import NanoUI.Sdl.Internal.Cursor (destroyCursors, initCursors)
 import NanoUI.Sdl.Internal.Font
 import NanoUI.Ttf.Internal.Support (syncSdlFontCache)
@@ -93,6 +93,8 @@ import NanoUI.Sdl.Internal.WindowOptions
 import SDL3.Sys.Bindgen.Hints
   ( sDL_HINT_ASSERT
   , sDL_HINT_IME_IMPLEMENTED_UI
+  , sDL_HINT_MAC_PRESS_AND_HOLD
+  , sDL_HINT_MAC_SCROLL_MOMENTUM
   , sDL_HINT_RENDER_DRIVER
   , sDL_HINT_RENDER_VSYNC
   , sDL_HINT_VIDEO_DRIVER
@@ -276,19 +278,34 @@ syncDisplay ctx env inp = do
     unlessM (setRenderScale (sdlRenderer env) 1 1) (sdlFail "SDL_SetRenderScale failed")
     writeIORef (sdlScaleRef env) scale
     setDrawSnapScale ctx scale
-  -- Runtime font-family switch: the app publishes its requested family through
-  -- 'setSdlUiFont'; resolve and apply it here, on the display thread, before
-  -- the next frame so the atlas, metrics, and text resolver agree.
+  -- Runtime font and base-size switches: the app publishes requests through
+  -- 'setSdlUiFont', 'setSdlMonoFont', and 'setSdlUiFontSize'; resolve and apply
+  -- them here, on the display thread, before the next frame so the atlas,
+  -- metrics, and text resolver agree.
   requested <- readIORef (sdlFontRequestRef env)
   applied <- readIORef (sdlFontAppliedRef env)
+  requestedMono <- readIORef (sdlMonoFontRequestRef env)
+  appliedMono <- readIORef (sdlMonoFontAppliedRef env)
+  requestedSize <- readIORef (sdlFontSizeRequestRef env)
+  appliedSize <- readIORef (sdlFontSizeAppliedRef env)
   let fontChanged = requested /= applied
-  when (scaleChanged || fontChanged) $ do
+      monoChanged = requestedMono /= appliedMono
+      sizeChanged = abs (requestedSize - appliedSize) > 1e-4
+  when (scaleChanged || fontChanged || monoChanged || sizeChanged) $ do
     source <-
       if fontChanged
         then resolveNanoUIFont requested
         else sdlFontCacheSource (sdlFontCache env)
+    monoSource <-
+      if monoChanged
+        then resolveNanoUIFont requestedMono
+        else sdlFontCacheMonoSource (sdlFontCache env)
+    let basePt = if sizeChanged then sanitizeBasePt requestedSize else appliedSize
+    ctx' <- syncSdlFontCache (sdlFontCache env) ctx source monoSource basePt withSdlClipboard
     writeIORef (sdlFontAppliedRef env) requested
-    writeIORef (sdlCachedCtx env) =<< syncSdlFontCache (sdlFontCache env) ctx source withSdlClipboard
+    writeIORef (sdlMonoFontAppliedRef env) requestedMono
+    writeIORef (sdlFontSizeAppliedRef env) basePt
+    writeIORef (sdlCachedCtx env) ctx'
   -- SDL updates the appearance before queueing the theme event that wakes
   -- us, and the query is free.
   refreshNativeFrame (sdlWindow env)
@@ -325,6 +342,13 @@ withSdl opts = withSdlWindow hints (windowFlags opts) opts
       -- SDL_EVENT_TEXT_EDITING instead of letting the IME draw it. The
       -- candidate list stays the IME's, placed by SDL_SetTextInputArea.
       setSdlHint sDL_HINT_IME_IMPLEMENTED_UI "composition"
+      -- On macOS, SDL defaults to press-and-hold (accent picker instead of
+      -- held-key repeat) and disables trackpad scroll momentum. Setting both
+      -- at normal priority gives desktop key repeat and inertial trackpad
+      -- scrolling while still letting SDL_MAC_PRESS_AND_HOLD /
+      -- SDL_MAC_SCROLL_MOMENTUM in the environment override them.
+      setSdlHint sDL_HINT_MAC_PRESS_AND_HOLD "0"
+      setSdlHint sDL_HINT_MAC_SCROLL_MOMENTUM "1"
       -- SDL3 only auto-picks Wayland when the compositor has the fifo-v1 /
       -- commit-timing-v1 protocols. Without them (sway, wlroots, many
       -- others) it selects X11/XWayland, giving a scale-1 window on a
@@ -481,13 +505,15 @@ startSdl = do
   mkAcquire
     (unlessM (initSafe (SDL_InitFlags (fromIntegral sDL_INIT_VIDEO))) (sdlFail "SDL_Init(SDL_INIT_VIDEO) failed"))
     (const quitSafe)
+  liftIO applyMacosDefaults
   liftIO $ unlessM initRefreshEvent (sdlFail "SDL_RegisterEvents failed for refresh wake")
   liftIO disableUnusedWindowEvents
 
 -- | Open a window, its renderer and what draws into it. A further window
 -- shares its session's first window's cursors and its font and UI scale
--- requests, so 'NanoUI.Backend.Sdl.setSdlUiFont' and
--- 'NanoUI.Backend.Sdl.setSdlUiScale' reach every window.
+-- requests, so 'NanoUI.Backend.Sdl.setSdlUiFont',
+-- 'NanoUI.Backend.Sdl.setSdlMonoFont', 'NanoUI.Backend.Sdl.setSdlUiFontSize',
+-- and 'NanoUI.Backend.Sdl.setSdlUiScale' reach every window.
 startSdlWindow ::
   SdlOptions -> SDL_WindowFlags -> Context -> FontSource -> FontSource -> Maybe SdlEnv -> Acquire (Context, SdlEnv)
 startSdlWindow opts flags ctx fontSource monoSource first = do
@@ -523,8 +549,13 @@ startSdlWindow opts flags ctx fontSource monoSource first = do
   sdlScaleRef <- liftIO $ newIORef scale
   sdlUiScaleRef <- liftIO $ maybe (newIORef (sdlAppUiScale opts)) (pure . sdlUiScaleRef) first
   sdlPointerSeen <- liftIO $ newIORef False
+  let initialBasePt = sanitizeBasePt (sdlAppFontSize opts)
   sdlFontRequestRef <- liftIO $ maybe (newIORef (sdlAppFont opts)) (pure . sdlFontRequestRef) first
   sdlFontAppliedRef <- liftIO $ newIORef =<< maybe (pure (sdlAppFont opts)) (readIORef . sdlFontAppliedRef) first
+  sdlMonoFontRequestRef <- liftIO $ maybe (newIORef (sdlAppMonoFont opts)) (pure . sdlMonoFontRequestRef) first
+  sdlMonoFontAppliedRef <- liftIO $ newIORef =<< maybe (pure (sdlAppMonoFont opts)) (readIORef . sdlMonoFontAppliedRef) first
+  sdlFontSizeRequestRef <- liftIO $ maybe (newIORef initialBasePt) (pure . sdlFontSizeRequestRef) first
+  sdlFontSizeAppliedRef <- liftIO $ newIORef =<< maybe (pure initialBasePt) (readIORef . sdlFontSizeAppliedRef) first
   glyphAtlas <- mkAcquire (newGlyphAtlas sdlRenderer) destroyGlyphAtlas
   sdlImages <- mkAcquire newImageAtlas destroyImageAtlas
   sdlCursors <- maybe (mkAcquire initCursors destroyCursors) (pure . sdlCursors) first
@@ -534,7 +565,7 @@ startSdlWindow opts flags ctx fontSource monoSource first = do
   sdlRetain <- mkAcquire (newIORef emptyRetain) dropRetainRef
   sdlFontCache <-
     mkAcquire
-      (newSdlFontCache fontSource monoSource glyphAtlas (sdlAppFontSize opts) sdlScaleRef)
+      (newSdlFontCache fontSource monoSource glyphAtlas initialBasePt sdlScaleRef)
       destroySdlFontCache
   sdlCachedCtx <-
     liftIO $ newIORef . withSdlClipboard =<< withSdlFontCache sdlFontCache ctx
@@ -594,6 +625,8 @@ openChildWindow opts first parent settings = do
   ctx <- maybe (withTheme base =<< readIORef (ctxTheme parent)) (\pick -> base <$ followSystemTheme base pick) themeFor
   registerAppImages opts ctx
   fontSource <- sdlFontCacheSource (sdlFontCache first)
+  monoSource <- sdlFontCacheMonoSource (sdlFontCache first)
+  basePt <- sdlFontCacheBasePt (sdlFontCache first)
   uiScale <- readIORef (sdlUiScaleRef first)
   let childOpts =
         opts
@@ -602,9 +635,9 @@ openChildWindow opts first parent settings = do
           , sdlWindowAlwaysOnTop = False
           , sdlAppVsync = False
           , sdlAppContinuous = False
+          , sdlAppFontSize = basePt
           , sdlAppUiScale = uiScale
           }
-      monoSource = sdlFontCacheMonoSource (sdlFontCache first)
   -- The window's resources outlive this call: closing the state frees them.
   st <- createInternalState
   (_, (ctx', env)) <-

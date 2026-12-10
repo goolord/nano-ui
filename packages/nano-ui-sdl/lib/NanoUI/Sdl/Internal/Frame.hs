@@ -40,6 +40,7 @@ module NanoUI.Sdl.Internal.Frame
   , windowInSizeMove
   , applyDecorations
   , refreshNativeFrame
+  , applyMacosDefaults
   , framedWindow
   , applyWindowShadow
   , nativeFrameOutset
@@ -168,6 +169,14 @@ applyNativeFrame :: Ptr SDL_Window -> Bool -> IO ()
 -- No-op on other platforms and when 'DecorationsFrame' is not active.
 refreshNativeFrame :: Ptr SDL_Window -> IO ()
 
+-- | Register macOS user defaults for held-key repeat
+-- (@ApplePressAndHoldEnabled@) and trackpad scroll momentum
+-- (@AppleMomentumScrollSupported@) according to the active SDL hints. Covers
+-- SDL versions before @SDL_HINT_MAC_PRESS_AND_HOLD@ (3.4) and non-nib binaries
+-- where SDL's startup delegate does not run @registerUserDefaults@. No-op on
+-- other platforms.
+applyMacosDefaults :: IO ()
+
 -- | Put the desktop's shadow under a window, or take it away again.
 applyWindowShadow :: Ptr SDL_Window -> Bool -> IO ()
 
@@ -193,6 +202,8 @@ installWin32ResizeHook win = withHwnd win () nanoUiInstallWin32ResizeHook
 windowInSizeMove win = withHwnd win False (fmap (/= 0) . nanoUiWindowInSizeMove)
 
 refreshNativeFrame _ = pure ()
+
+applyMacosDefaults = pure ()
 
 applyNativeFrame win on =
   withHwnd win () $ \hwnd -> do
@@ -290,6 +301,7 @@ installWin32ResizeHook _ = pure ()
 windowInSizeMove _ = pure False
 applyNativeFrame win on = nanoUiSetMacosFrame win (fromBool on)
 refreshNativeFrame = nanoUiRefreshMacosFrame
+applyMacosDefaults = nanoUiApplyMacosDefaults
 applyWindowShadow _ _ = pure ()
 nativeFrameOutset _ = pure (0, 0)
 
@@ -300,11 +312,15 @@ foreign import ccall safe "nano_ui_set_macos_frame"
 
 foreign import ccall safe "nano_ui_refresh_macos_frame"
   nanoUiRefreshMacosFrame :: Ptr SDL_Window -> IO ()
+
+foreign import ccall safe "nano_ui_apply_macos_defaults"
+  nanoUiApplyMacosDefaults :: IO ()
 #else
 installWin32ResizeHook _ = pure ()
 windowInSizeMove _ = pure False
 applyNativeFrame _ _ = pure ()
 refreshNativeFrame _ = pure ()
+applyMacosDefaults = pure ()
 applyWindowShadow _ _ = pure ()
 nativeFrameOutset _ = pure (0, 0)
 #endif
