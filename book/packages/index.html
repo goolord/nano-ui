@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "coal";
             const default_dark_theme = "coal";
-            window.path_to_searchindex_js = "../searchindex-d4aa3f0d.js";
+            window.path_to_searchindex_js = "../searchindex-52807ccb.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-aa96699d.js"></script>
@@ -379,7 +379,7 @@ reply stream cache replyId = do
 </code></pre>
 <p>If tokens arrive on the UI thread, concatenate each frame’s batch into a single <code>appendMarkdown</code> call. The incremental parser only reparses the trailing block (except when a chunk completes an unsplittable block or adds a link-reference definition). To customize rendering for specific elements (such as adding syntax highlighting to fenced code blocks), override <code>MarkdownConfig.mdBlock</code>.</p>
 <h2 id="shaders"><a class="header" href="#shaders">Shaders</a></h2>
-<p><code>nano-ui-shader</code> provides a pure-Haskell typed fragment shader EDSL, algebraic pass fusion (<code>composeColor</code>, <code>composeDistort</code>, <code>distortThenColor</code>, <code>chainLayer</code>), compilers for GLSL 150, GLSL ES 300, SPIR-V, MSL, and a CPU reference evaluator, plus 21 built-in surface fills and subtree effects (<code>meshGradient4</code>, <code>gaussianBlur</code>, <code>dropShadow</code>, <code>groupOpacity</code>, and more). See the <a href="../advanced/shaders.html">Shaders</a> chapter for full examples and backend fallback rules.</p>
+<p><code>nano-ui-shader</code> provides a pure-Haskell typed fragment shader EDSL, algebraic pass fusion (<code>composeColor</code>, <code>composeDistort</code>, <code>distortThenColor</code>, <code>chainLayer</code>), compilers for GLSL 150, GLSL ES 300, SPIR-V, MSL, HLSL, and a CPU reference evaluator, plus 21 built-in surface fills and subtree effects (<code>meshGradient4</code>, <code>gaussianBlur</code>, <code>dropShadow</code>, <code>groupOpacity</code>, and more). See the <a href="../advanced/shaders.html">Shaders</a> chapter for full examples and backend fallback rules.</p>
 <h2 id="svg-export"><a class="header" href="#svg-export">SVG export</a></h2>
 <p><code>nano-ui-svg</code> exports graphics at two levels:</p>
 <ul>
