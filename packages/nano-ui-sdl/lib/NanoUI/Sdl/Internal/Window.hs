@@ -279,8 +279,7 @@ syncDisplay :: Context -> SdlEnv -> Input -> IO (Context, Input)
 syncDisplay ctx env inp = syncDisplaySized ctx env inp Nothing
 
 -- | Like 'syncDisplay', with an optional explicit client size override in
--- window coordinates (used by Windows @WM_NCCALCSIZE@ pre-resize frames before
--- Win32k updates the window's reported size).
+-- window coordinates (used by Windows vblank-paced live-resize frames).
 syncDisplaySized :: Context -> SdlEnv -> Input -> Maybe (Int, Int) -> IO (Context, Input)
 syncDisplaySized ctx env inp mSize = do
   density <- maybe (queryWindowPixelDensity (sdlWindow env)) pure (sdlForcedScale env)

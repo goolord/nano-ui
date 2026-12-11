@@ -47,6 +47,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define NANO_SCROLL_SRC_UNKNOWN  0
@@ -181,23 +182,159 @@ int nano_ui_take_scroll_meta(
 #ifndef WM_MOUSEHWHEEL
 #define WM_MOUSEHWHEEL 0x020E
 #endif
+#ifndef WM_DPICHANGED
+#define WM_DPICHANGED 0x02E0
+#endif
 #ifndef WHEEL_DELTA
 #define WHEEL_DELTA 120
 #endif
+#ifndef WS_EX_NOREDIRECTIONBITMAP
+#define WS_EX_NOREDIRECTIONBITMAP 0x00200000L
+#endif
+
+/* Private posted message fired by the on-demand DwmFlush pacer thread once per
+ * DWM vblank while Win32's modal size/move loop is active. */
+#define WM_NANO_VBLANK (WM_APP + 0x4E)
 
 /* Properties stored on each subclassed HWND so multiple windows work
  * independently: the previous WndProc, whether DecorationsFrame WM_NCCALCSIZE
  * is active, whether Win32's modal size/move loop is currently running,
  * whether RegisterTouchpadCapableWindow succeeded on this HWND, and an
- * optional pre-resize render callback for Direct3D 11 + DirectComposition. */
+ * optional vblank-paced live-resize controller for Direct3D 11 +
+ * DirectComposition. */
 static const WCHAR *NANO_UI_OLD_PROC = L"NanoUIOldWndProc";
 static const WCHAR *NANO_UI_NATIVE_FRAME = L"NanoUINativeFrame";
 static const WCHAR *NANO_UI_IN_SIZEMOVE = L"NanoUIInSizeMove";
 static const WCHAR *NANO_UI_TOUCHPAD_CAPABLE = L"NanoUITouchpadCapable";
-static const WCHAR *NANO_UI_NCCALCSIZE_CB = L"NanoUINcCalcSizeCb";
-static const WCHAR *NANO_UI_IN_PRE_RESIZE = L"NanoUIInPreResize";
+static const WCHAR *NANO_UI_LIVE_RESIZE = L"NanoUILiveResize";
 
-typedef void (*nano_ui_nccalcsize_cb)(int w, int h);
+typedef void (*nano_ui_live_resize_cb)(int w, int h, int in_drag);
+typedef HRESULT (WINAPI *nano_dwm_flush_fn)(void);
+
+typedef struct {
+    HWND hwnd;
+    nano_ui_live_resize_cb cb;
+    HANDLE wake_event;
+    HANDLE thread;
+    volatile LONG active;
+    volatile LONG shutdown;
+    volatile LONG size_dirty;
+    volatile LONG vblank_posted;
+    LONGLONG qpc_freq;
+    volatile LONGLONG vblank_ticks;
+    LONGLONG last_draw_qpc;
+    int last_drawn_w;
+    int last_drawn_h;
+    int in_callback;
+} NuiLiveResizeState;
+
+static nano_dwm_flush_fn s_dwm_flush = NULL;
+static int s_dwm_flush_loaded = 0;
+
+static nano_dwm_flush_fn nui_get_dwm_flush(void)
+{
+    if (!s_dwm_flush_loaded) {
+        HMODULE dwm = GetModuleHandleW(L"dwmapi.dll");
+        if (!dwm) {
+            dwm = LoadLibraryW(L"dwmapi.dll");
+        }
+        if (dwm) {
+            s_dwm_flush = (nano_dwm_flush_fn)(void *)GetProcAddress(dwm, "DwmFlush");
+        }
+        s_dwm_flush_loaded = 1;
+    }
+    return s_dwm_flush;
+}
+
+/* On-demand DWM vblank pacer thread. Sleeps indefinitely on wake_event when no
+ * modal size/move loop is active (0% idle CPU); while dragging, wakes on each
+ * DwmFlush vblank and posts a coalesced WM_NANO_VBLANK whenever the window
+ * size changed since the last presented frame. */
+static DWORD WINAPI nui_vblank_pacer_thread(LPVOID param)
+{
+    NuiLiveResizeState *st = (NuiLiveResizeState *)param;
+    nano_dwm_flush_fn dwm_flush = nui_get_dwm_flush();
+    for (;;) {
+        if (InterlockedCompareExchange(&st->shutdown, 0, 0) != 0) {
+            break;
+        }
+        if (InterlockedCompareExchange(&st->active, 0, 0) == 0) {
+            WaitForSingleObject(st->wake_event, INFINITE);
+            continue;
+        }
+        LARGE_INTEGER t0, t1;
+        QueryPerformanceCounter(&t0);
+        HRESULT hr = dwm_flush ? dwm_flush() : E_FAIL;
+        QueryPerformanceCounter(&t1);
+        LONGLONG dt = t1.QuadPart - t0.QuadPart;
+        LONGLONG one_ms = st->qpc_freq > 0 ? st->qpc_freq / 1000 : 1;
+        LONGLONG max_period = st->qpc_freq > 0 ? (st->qpc_freq * 35) / 1000 : 35;
+        if (FAILED(hr) || dt < one_ms) {
+            Sleep(8);
+        } else if (dt <= max_period) {
+            st->vblank_ticks = dt;
+        }
+        if (InterlockedCompareExchange(&st->shutdown, 0, 0) != 0
+            || InterlockedCompareExchange(&st->active, 0, 0) == 0) {
+            continue;
+        }
+        if (InterlockedCompareExchange(&st->size_dirty, 0, 0) != 0
+            && InterlockedExchange(&st->vblank_posted, 1) == 0) {
+            if (!PostMessageW(st->hwnd, WM_NANO_VBLANK, 0, 0)) {
+                InterlockedExchange(&st->vblank_posted, 0);
+            }
+        }
+    }
+    return 0;
+}
+
+static void nui_invoke_live_resize(NuiLiveResizeState *st, int in_drag)
+{
+    if (!st || !st->cb || st->in_callback) {
+        return;
+    }
+    RECT cr;
+    if (!GetClientRect(st->hwnd, &cr)) {
+        return;
+    }
+    int nw = cr.right - cr.left;
+    int nh = cr.bottom - cr.top;
+    if (nw <= 0 || nh <= 0) {
+        return;
+    }
+    st->in_callback = 1;
+    st->cb(nw, nh, in_drag);
+    st->in_callback = 0;
+    st->last_drawn_w = nw;
+    st->last_drawn_h = nh;
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    st->last_draw_qpc = now.QuadPart;
+}
+
+static void nui_destroy_live_resize(HWND hwnd)
+{
+    NuiLiveResizeState *st = (NuiLiveResizeState *)GetPropW(hwnd, NANO_UI_LIVE_RESIZE);
+    if (!st) {
+        return;
+    }
+    RemovePropW(hwnd, NANO_UI_LIVE_RESIZE);
+    InterlockedExchange(&st->active, 0);
+    InterlockedExchange(&st->shutdown, 1);
+    if (st->wake_event) {
+        SetEvent(st->wake_event);
+    }
+    if (st->thread) {
+        WaitForSingleObject(st->thread, 500);
+        CloseHandle(st->thread);
+        st->thread = NULL;
+    }
+    if (st->wake_event) {
+        CloseHandle(st->wake_event);
+        st->wake_event = NULL;
+    }
+    free(st);
+}
 
 typedef struct {
     DWORD deviceType;
@@ -329,23 +466,101 @@ static LRESULT CALLBACK nano_ui_frame_proc(HWND hwnd, UINT msg, WPARAM wparam, L
 
     if (msg == WM_ENTERSIZEMOVE) {
         SetPropW(hwnd, NANO_UI_IN_SIZEMOVE, (HANDLE)(INT_PTR)1);
+        NuiLiveResizeState *st = (NuiLiveResizeState *)GetPropW(hwnd, NANO_UI_LIVE_RESIZE);
+        if (st && st->cb) {
+            RECT cr;
+            if (GetClientRect(hwnd, &cr)) {
+                st->last_drawn_w = cr.right - cr.left;
+                st->last_drawn_h = cr.bottom - cr.top;
+            }
+            st->last_draw_qpc = 0;
+            InterlockedExchange(&st->size_dirty, 0);
+            InterlockedExchange(&st->vblank_posted, 0);
+            InterlockedExchange(&st->active, 1);
+            if (!st->thread && st->wake_event) {
+                st->thread = CreateThread(NULL, 0, nui_vblank_pacer_thread, st, 0, NULL);
+            }
+            if (st->wake_event) {
+                SetEvent(st->wake_event);
+            }
+        }
     } else if (msg == WM_EXITSIZEMOVE) {
+        NuiLiveResizeState *st = (NuiLiveResizeState *)GetPropW(hwnd, NANO_UI_LIVE_RESIZE);
+        if (st) {
+            InterlockedExchange(&st->active, 0);
+            InterlockedExchange(&st->size_dirty, 0);
+            InterlockedExchange(&st->vblank_posted, 0);
+        }
         RemovePropW(hwnd, NANO_UI_IN_SIZEMOVE);
+        LRESULT res = old ? CallWindowProcW(old, hwnd, msg, wparam, lparam)
+                          : DefWindowProcW(hwnd, msg, wparam, lparam);
+        if (st && st->cb) {
+            nui_invoke_live_resize(st, 0);
+        }
+        return res;
     }
 
-    /* Stop Windows from BitBlt-copying stale client bits when a resize also
-     * moves the window origin (dragging the left or top edge), which shifts
-     * old pixels across the client area before the new frame swaps. Resizes
-     * that keep the top-left corner fixed (SWP_NOMOVE, right/bottom drags)
-     * keep existing top-left pixels intact without flashing. */
+    if (msg == WM_NANO_VBLANK) {
+        NuiLiveResizeState *st = (NuiLiveResizeState *)GetPropW(hwnd, NANO_UI_LIVE_RESIZE);
+        if (st && st->cb) {
+            InterlockedExchange(&st->vblank_posted, 0);
+            if (InterlockedCompareExchange(&st->active, 0, 0) != 0
+                && InterlockedExchange(&st->size_dirty, 0) != 0) {
+                nui_invoke_live_resize(st, 1);
+                ValidateRect(hwnd, NULL);
+            }
+        }
+        return 0;
+    }
+
+    if (msg == WM_PAINT) {
+        NuiLiveResizeState *st = (NuiLiveResizeState *)GetPropW(hwnd, NANO_UI_LIVE_RESIZE);
+        if (st && st->cb && InterlockedCompareExchange(&st->active, 0, 0) != 0) {
+            if (InterlockedCompareExchange(&st->size_dirty, 0, 0) != 0) {
+                LARGE_INTEGER now;
+                QueryPerformanceCounter(&now);
+                LONGLONG half_vblank = st->vblank_ticks / 2;
+                if (st->last_draw_qpc == 0 || (now.QuadPart - st->last_draw_qpc) >= half_vblank) {
+                    InterlockedExchange(&st->size_dirty, 0);
+                    nui_invoke_live_resize(st, 1);
+                }
+            }
+            ValidateRect(hwnd, NULL);
+            return 0;
+        }
+    }
+
+    if (msg == WM_WINDOWPOSCHANGED || msg == WM_DPICHANGED) {
+        LRESULT res = old ? CallWindowProcW(old, hwnd, msg, wparam, lparam)
+                          : DefWindowProcW(hwnd, msg, wparam, lparam);
+        NuiLiveResizeState *st = (NuiLiveResizeState *)GetPropW(hwnd, NANO_UI_LIVE_RESIZE);
+        if (st && st->cb && InterlockedCompareExchange(&st->active, 0, 0) != 0) {
+            RECT cr;
+            if (GetClientRect(hwnd, &cr)) {
+                int nw = cr.right - cr.left;
+                int nh = cr.bottom - cr.top;
+                if (msg == WM_DPICHANGED || (nw > 0 && nh > 0 && (nw != st->last_drawn_w || nh != st->last_drawn_h))) {
+                    InterlockedExchange(&st->size_dirty, 1);
+                }
+            }
+        }
+        return res;
+    }
+
+    /* Stop Windows from BitBlt-copying stale client bits on GDI-redirected
+     * windows when a resize also moves the window origin (dragging the left or
+     * top edge). DirectComposition windows use WS_EX_NOREDIRECTIONBITMAP and
+     * have no redirection bitmap to BitBlt. */
     if (msg == WM_WINDOWPOSCHANGING && lparam) {
         LRESULT res = old ? CallWindowProcW(old, hwnd, msg, wparam, lparam)
                           : DefWindowProcW(hwnd, msg, wparam, lparam);
-        WINDOWPOS *wp = (WINDOWPOS *)lparam;
-        if (!(wp->flags & SWP_NOSIZE) && !(wp->flags & SWP_NOMOVE)) {
-            RECT cur;
-            if (!GetWindowRect(hwnd, &cur) || wp->x != cur.left || wp->y != cur.top) {
-                wp->flags |= SWP_NOCOPYBITS;
+        if ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP) == 0) {
+            WINDOWPOS *wp = (WINDOWPOS *)lparam;
+            if (!(wp->flags & SWP_NOSIZE) && !(wp->flags & SWP_NOMOVE)) {
+                RECT cur;
+                if (!GetWindowRect(hwnd, &cur) || wp->x != cur.left || wp->y != cur.top) {
+                    wp->flags |= SWP_NOCOPYBITS;
+                }
             }
         }
         return res;
@@ -364,9 +579,8 @@ static LRESULT CALLBACK nano_ui_frame_proc(HWND hwnd, UINT msg, WPARAM wparam, L
      * so in that case the top must also be inset by the frame height to keep
      * the client area on screen. */
     if (msg == WM_NCCALCSIZE && wparam == TRUE && lparam) {
-        NCCALCSIZE_PARAMS *params = (NCCALCSIZE_PARAMS *)lparam;
-        LRESULT res;
         if (GetPropW(hwnd, NANO_UI_NATIVE_FRAME) && nano_ui_has_sizing_frame(hwnd)) {
+            NCCALCSIZE_PARAMS *params = (NCCALCSIZE_PARAMS *)lparam;
             int across = 0;
             int down = 0;
             nano_ui_frame_metrics(hwnd, &across, &down);
@@ -376,35 +590,10 @@ static LRESULT CALLBACK nano_ui_frame_proc(HWND hwnd, UINT msg, WPARAM wparam, L
             if (IsZoomed(hwnd)) {
                 params->rgrc[0].top += down;
             }
-            res = 0;
-        } else {
-            res = old ? CallWindowProcW(old, hwnd, msg, wparam, lparam)
-                      : DefWindowProcW(hwnd, msg, wparam, lparam);
+            return 0;
         }
-        /* During Win32's modal resize loop (which runs inside safe SDL event
-         * polling calls), invoke the D3D11+DirectComposition pre-resize render
-         * callback at the exact upcoming client size before returning so DWM
-         * moves the window frame and displays the new swapchain atomically. */
-        if (GetPropW(hwnd, NANO_UI_IN_SIZEMOVE) && !GetPropW(hwnd, NANO_UI_IN_PRE_RESIZE)) {
-            nano_ui_nccalcsize_cb cb = (nano_ui_nccalcsize_cb)GetPropW(hwnd, NANO_UI_NCCALCSIZE_CB);
-            if (cb) {
-                int nw = params->rgrc[0].right - params->rgrc[0].left;
-                int nh = params->rgrc[0].bottom - params->rgrc[0].top;
-                RECT cur;
-                int cw = 0;
-                int ch = 0;
-                if (GetClientRect(hwnd, &cur)) {
-                    cw = cur.right - cur.left;
-                    ch = cur.bottom - cur.top;
-                }
-                if (nw > 0 && nh > 0 && (nw != cw || nh != ch)) {
-                    SetPropW(hwnd, NANO_UI_IN_PRE_RESIZE, (HANDLE)(INT_PTR)1);
-                    cb(nw, nh);
-                    RemovePropW(hwnd, NANO_UI_IN_PRE_RESIZE);
-                }
-            }
-        }
-        return res;
+        return old ? CallWindowProcW(old, hwnd, msg, wparam, lparam)
+                   : DefWindowProcW(hwnd, msg, wparam, lparam);
     }
 
     /* Classify WM_MOUSEWHEEL / WM_MOUSEHWHEEL before forwarding to SDL's
@@ -446,6 +635,7 @@ static LRESULT CALLBACK nano_ui_frame_proc(HWND hwnd, UINT msg, WPARAM wparam, L
     /* Restore the previous window procedure and remove window properties
      * before destruction. */
     if (msg == WM_NCDESTROY && old) {
+        nui_destroy_live_resize(hwnd);
         if (GetPropW(hwnd, NANO_UI_TOUCHPAD_CAPABLE)) {
             if (s_register_touchpad_win) {
                 s_register_touchpad_win(hwnd, FALSE);
@@ -456,8 +646,6 @@ static LRESULT CALLBACK nano_ui_frame_proc(HWND hwnd, UINT msg, WPARAM wparam, L
         RemovePropW(hwnd, NANO_UI_OLD_PROC);
         RemovePropW(hwnd, NANO_UI_NATIVE_FRAME);
         RemovePropW(hwnd, NANO_UI_IN_SIZEMOVE);
-        RemovePropW(hwnd, NANO_UI_NCCALCSIZE_CB);
-        RemovePropW(hwnd, NANO_UI_IN_PRE_RESIZE);
     }
 
     if (old) {
@@ -491,20 +679,37 @@ void nano_ui_install_win32_resize_hook(void *window)
     nano_ui_ensure_subclass((HWND)window);
 }
 
-void nano_ui_set_win32_nccalcsize_cb(void *window, nano_ui_nccalcsize_cb cb)
+void nano_ui_set_win32_live_resize_cb(void *window, nano_ui_live_resize_cb cb)
 {
     HWND hwnd = (HWND)window;
     if (!hwnd) {
         return;
     }
-    if (cb) {
-        if (!nano_ui_ensure_subclass(hwnd)) {
-            return;
-        }
-        SetPropW(hwnd, NANO_UI_NCCALCSIZE_CB, (HANDLE)cb);
-    } else {
-        RemovePropW(hwnd, NANO_UI_NCCALCSIZE_CB);
+    nui_destroy_live_resize(hwnd);
+    if (!cb) {
+        return;
     }
+    if (!nano_ui_ensure_subclass(hwnd)) {
+        return;
+    }
+    NuiLiveResizeState *st = (NuiLiveResizeState *)calloc(1, sizeof(NuiLiveResizeState));
+    if (!st) {
+        return;
+    }
+    st->hwnd = hwnd;
+    st->cb = cb;
+    st->wake_event = CreateEventW(NULL, FALSE, FALSE, NULL);
+    LARGE_INTEGER freq;
+    QueryPerformanceFrequency(&freq);
+    st->qpc_freq = freq.QuadPart > 0 ? freq.QuadPart : 10000000LL;
+    /* Default half-vblank throttle assumes 120 Hz until DwmFlush measures the
+     * active monitor's real refresh interval. */
+    st->vblank_ticks = st->qpc_freq / 120;
+    if (!st->wake_event) {
+        free(st);
+        return;
+    }
+    SetPropW(hwnd, NANO_UI_LIVE_RESIZE, (HANDLE)st);
 }
 
 int nano_ui_window_in_sizemove(void *window)

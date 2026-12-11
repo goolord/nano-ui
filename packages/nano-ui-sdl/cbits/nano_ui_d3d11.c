@@ -173,12 +173,21 @@ static const char *NUI_HLSL_PS_PREMUL_SRC =
     "  return float4(c.rgb * c.a, c.a);\n"
     "}\n";
 
+static const char *NUI_HLSL_PS_OPAQUE_SRC =
+    "Texture2D uInput : register(t0);\n"
+    "SamplerState uSampler : register(s0);\n"
+    "struct PSIn {\n"
+    "  float4 pos : SV_POSITION;\n"
+    "  float4 col : COLOR0;\n"
+    "  float2 uv  : TEXCOORD0;\n"
+    "};\n"
+    "float4 main(PSIn i) : SV_TARGET {\n"
+    "  float4 c = uInput.SampleLevel(uSampler, i.uv, 0.0);\n"
+    "  return float4(c.rgb, 1.0);\n"
+    "}\n";
+
 #ifndef D3DCOMPILE_OPTIMIZATION_LEVEL3
 #define D3DCOMPILE_OPTIMIZATION_LEVEL3 (1 << 15)
-#endif
-
-#ifndef DXGI_PRESENT_RESTART
-#define DXGI_PRESENT_RESTART 0x00000004UL
 #endif
 
 #ifndef WS_EX_NOREDIRECTIONBITMAP
@@ -186,6 +195,9 @@ static const char *NUI_HLSL_PS_PREMUL_SRC =
 #endif
 
 #define NUI_SWAP_BUFFERS 3
+#define NUI_SWAP_BUCKET 512
+#define NUI_SWAP_GROW_MARGIN 256
+#define NUI_SWAP_MAX_DIM 16384
 
 struct NanoUiD3D11Tex {
     ID3D11Texture2D *tex;
@@ -214,6 +226,7 @@ struct NanoUiD3D11 {
     ID3D11Texture2D *swap_tex;
     ID3D11RenderTargetView *swap_rtv;
     int swap_w, swap_h;
+    int swap_cap_w, swap_cap_h;
 
     NuiDCompDevice *dcomp;
     NuiDCompTarget *dcomp_target;
@@ -223,6 +236,7 @@ struct NanoUiD3D11 {
     ID3D11InputLayout *layout;
     ID3D11PixelShader *ps_plain;
     ID3D11PixelShader *ps_premul;
+    ID3D11PixelShader *ps_opaque;
     ID3D11SamplerState *sampler;
     ID3D11RasterizerState *rs_noclip;
     ID3D11RasterizerState *rs_clip;
@@ -473,6 +487,7 @@ static void nui_release_device_resources(NanoUiD3D11 *d)
     SAFE_REL(d->rs_noclip);
     SAFE_REL(d->rs_clip);
     SAFE_REL(d->sampler);
+    SAFE_REL(d->ps_opaque);
     SAFE_REL(d->ps_premul);
     SAFE_REL(d->ps_plain);
     SAFE_REL(d->layout);
@@ -487,6 +502,8 @@ static void nui_release_device_resources(NanoUiD3D11 *d)
 
     d->swap_w = 0;
     d->swap_h = 0;
+    d->swap_cap_w = 0;
+    d->swap_cap_h = 0;
     d->cur_target = NULL;
     d->bound_ps = NULL;
     d->bound_srv = NULL;
@@ -546,11 +563,16 @@ static int nui_init_device_resources(NanoUiD3D11 *d, int init_w, int init_h)
     scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
     scd.BufferCount = NUI_SWAP_BUFFERS;
     scd.Scaling = DXGI_SCALING_STRETCH;
-    scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
-    scd.AlphaMode = d->transparent ? DXGI_ALPHA_MODE_PREMULTIPLIED : DXGI_ALPHA_MODE_IGNORE;
+    scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    scd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
 
     hr = IDXGIFactory2_CreateSwapChainForComposition(
         d->factory, (IUnknown *)d->dev, &scd, NULL, &d->swap_chain);
+    if (FAILED(hr) || !d->swap_chain) {
+        scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+        hr = IDXGIFactory2_CreateSwapChainForComposition(
+            d->factory, (IUnknown *)d->dev, &scd, NULL, &d->swap_chain);
+    }
     if (FAILED(hr) || !d->swap_chain) goto fail;
 
     hr = g_d3d_dlls.create_dcomp(dxgi_dev, &NUI_IID_IDCompositionDevice, (void **)&d->dcomp);
@@ -574,6 +596,8 @@ static int nui_init_device_resources(NanoUiD3D11 *d, int init_w, int init_h)
     if (FAILED(hr) || !d->swap_rtv) goto fail;
     d->swap_w = init_w;
     d->swap_h = init_h;
+    d->swap_cap_w = init_w;
+    d->swap_cap_h = init_h;
 
     /* Compile built-in vertex shader + input layout + plain/premul pixel shaders. */
     ID3DBlob *vs_blob = nui_compile_hlsl(NUI_HLSL_VS_SRC, strlen(NUI_HLSL_VS_SRC), "vs_4_0", "nano_vs.hlsl");
@@ -611,6 +635,14 @@ static int nui_init_device_resources(NanoUiD3D11 *d, int init_w, int init_h)
         pm_blob->lpVtbl->GetBufferSize(pm_blob), NULL, &d->ps_premul);
     SAFE_REL(pm_blob);
     if (FAILED(hr) || !d->ps_premul) goto fail;
+
+    ID3DBlob *op_blob = nui_compile_hlsl(NUI_HLSL_PS_OPAQUE_SRC, strlen(NUI_HLSL_PS_OPAQUE_SRC), "ps_4_0", "nano_ps_opaque.hlsl");
+    if (!op_blob) goto fail;
+    hr = ID3D11Device_CreatePixelShader(
+        d->dev, op_blob->lpVtbl->GetBufferPointer(op_blob),
+        op_blob->lpVtbl->GetBufferSize(op_blob), NULL, &d->ps_opaque);
+    SAFE_REL(op_blob);
+    if (FAILED(hr) || !d->ps_opaque) goto fail;
 
     /* Sampler, rasterizer states, blend states. */
     D3D11_SAMPLER_DESC sd;
@@ -890,12 +922,61 @@ void nano_ui_d3d11_swapchain_size(NanoUiD3D11 *d, int *out_w, int *out_h)
     if (out_h) *out_h = h;
 }
 
-int nano_ui_d3d11_resize(NanoUiD3D11 *d, int w, int h)
+void nano_ui_d3d11_swapchain_capacity(NanoUiD3D11 *d, int *out_w, int *out_h)
+{
+    int w = d ? d->swap_cap_w : 0;
+    int h = d ? d->swap_cap_h : 0;
+    if (out_w) *out_w = w;
+    if (out_h) *out_h = h;
+}
+
+int nano_ui_d3d11_is_oversized(NanoUiD3D11 *d)
+{
+    return (d && (d->swap_cap_w != d->swap_w || d->swap_cap_h != d->swap_h)) ? 1 : 0;
+}
+
+static int nui_bucket_dim(int n)
+{
+    int want = n + NUI_SWAP_GROW_MARGIN;
+    int rounded = ((want + NUI_SWAP_BUCKET - 1) / NUI_SWAP_BUCKET) * NUI_SWAP_BUCKET;
+    if (rounded < NUI_SWAP_BUCKET) rounded = NUI_SWAP_BUCKET;
+    if (rounded > NUI_SWAP_MAX_DIM) rounded = n <= NUI_SWAP_MAX_DIM ? NUI_SWAP_MAX_DIM : n;
+    return rounded;
+}
+
+int nano_ui_d3d11_resize_live(NanoUiD3D11 *d, int w, int h, int bucketed)
 {
     if (!d || !d->dev || !d->swap_chain) return 0;
     if (w < 1) w = 1;
     if (h < 1) h = 1;
-    if (w == d->swap_w && h == d->swap_h && d->swap_rtv) {
+
+    int cap_w = w;
+    int cap_h = h;
+    if (bucketed) {
+        if (d->swap_rtv && w <= d->swap_cap_w && h <= d->swap_cap_h) {
+            d->swap_w = w;
+            d->swap_h = h;
+            if (!d->cur_target) {
+                d->cur_w = w;
+                d->cur_h = h;
+                d->xform_valid = 0;
+                d->bound_clip = -1;
+            }
+            return 1;
+        }
+        cap_w = nui_bucket_dim(w);
+        cap_h = nui_bucket_dim(h);
+        if (cap_w < d->swap_cap_w) cap_w = d->swap_cap_w;
+        if (cap_h < d->swap_cap_h) cap_h = d->swap_cap_h;
+    } else if (d->swap_rtv && w == d->swap_cap_w && h == d->swap_cap_h) {
+        d->swap_w = w;
+        d->swap_h = h;
+        if (!d->cur_target) {
+            d->cur_w = w;
+            d->cur_h = h;
+            d->xform_valid = 0;
+            d->bound_clip = -1;
+        }
         return 1;
     }
 
@@ -905,7 +986,7 @@ int nano_ui_d3d11_resize(NanoUiD3D11 *d, int w, int h)
     SAFE_REL(d->swap_tex);
 
     HRESULT hr = IDXGISwapChain1_ResizeBuffers(
-        d->swap_chain, NUI_SWAP_BUFFERS, (UINT)w, (UINT)h,
+        d->swap_chain, NUI_SWAP_BUFFERS, (UINT)cap_w, (UINT)cap_h,
         DXGI_FORMAT_B8G8R8A8_UNORM, 0);
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
         nui_handle_device_lost(d);
@@ -922,14 +1003,22 @@ int nano_ui_d3d11_resize(NanoUiD3D11 *d, int w, int h)
         SAFE_REL(d->swap_tex);
         return 0;
     }
+    d->swap_cap_w = cap_w;
+    d->swap_cap_h = cap_h;
     d->swap_w = w;
     d->swap_h = h;
     if (!d->cur_target) {
         d->cur_w = w;
         d->cur_h = h;
         d->xform_valid = 0;
+        d->bound_clip = -1;
     }
     return 1;
+}
+
+int nano_ui_d3d11_resize(NanoUiD3D11 *d, int w, int h)
+{
+    return nano_ui_d3d11_resize_live(d, w, h, 0);
 }
 
 /* ---- Textures ---- */
@@ -1008,12 +1097,30 @@ int nano_ui_d3d11_update_texture(
 
 static void nui_apply_clip(NanoUiD3D11 *d)
 {
-    if (d->has_clip) {
+    int need_viewport_clip = (!d->cur_target && (d->swap_w < d->swap_cap_w || d->swap_h < d->swap_cap_h));
+    if (d->has_clip || need_viewport_clip) {
+        D3D11_RECT r;
+        if (d->has_clip) {
+            r = d->clip;
+            if (need_viewport_clip) {
+                if (r.left < 0) r.left = 0;
+                if (r.top < 0) r.top = 0;
+                if (r.right > d->swap_w) r.right = d->swap_w;
+                if (r.bottom > d->swap_h) r.bottom = d->swap_h;
+            }
+        } else {
+            r.left = 0;
+            r.top = 0;
+            r.right = d->swap_w;
+            r.bottom = d->swap_h;
+        }
+        if (r.right < r.left) r.right = r.left;
+        if (r.bottom < r.top) r.bottom = r.top;
         if (d->bound_clip != 1) {
             ID3D11DeviceContext_RSSetState(d->ctx, d->rs_clip);
             d->bound_clip = 1;
         }
-        ID3D11DeviceContext_RSSetScissorRects(d->ctx, 1, &d->clip);
+        ID3D11DeviceContext_RSSetScissorRects(d->ctx, 1, &r);
     } else if (d->bound_clip != 0) {
         ID3D11DeviceContext_RSSetState(d->ctx, d->rs_noclip);
         d->bound_clip = 0;
@@ -1123,6 +1230,7 @@ int nano_ui_d3d11_set_target(NanoUiD3D11 *d, NanoUiD3D11Tex *target, int blend_m
     d->cur_h = h;
     d->cur_blend = blend_mode;
     d->xform_valid = 0;
+    d->bound_clip = -1;
     ID3D11DeviceContext_OMSetRenderTargets(d->ctx, 1, &rtv, NULL);
     D3D11_VIEWPORT vp = { 0.f, 0.f, (float)w, (float)h, 0.f, 1.f };
     ID3D11DeviceContext_RSSetViewports(d->ctx, 1, &vp);
@@ -1145,18 +1253,73 @@ int nano_ui_d3d11_get_blend(NanoUiD3D11 *d)
     return d ? d->cur_blend : NANO_D3D11_BLEND_ALPHA;
 }
 
+static void nui_fill_solid_rect(NanoUiD3D11 *d, float pw, float ph, float r, float g, float b, float a)
+{
+    if (!d || !d->ctx || !d->ps_plain || !d->white_tex || !d->white_tex->srv || pw <= 0.f || ph <= 0.f) {
+        return;
+    }
+    nui_bind_pipeline(d);
+    nui_update_xform(d, 0.f, 0.f, 1.f);
+    nui_apply_clip(d);
+    nui_apply_blend(d, NANO_D3D11_BLEND_NONE);
+    if (d->bound_ps != d->ps_plain) {
+        ID3D11DeviceContext_PSSetShader(d->ctx, d->ps_plain, NULL, 0);
+        d->bound_ps = d->ps_plain;
+    }
+    if (d->bound_srv != d->white_tex->srv) {
+        ID3D11DeviceContext_PSSetShaderResources(d->ctx, 0, 1, &d->white_tex->srv);
+        d->bound_srv = d->white_tex->srv;
+    }
+    const SDL_FColor col = { r, g, b, a };
+    const SDL_Vertex quad[4] = {
+        { { 0.f, 0.f }, col, { 0.f, 0.f } },
+        { { pw,  0.f }, col, { 1.f, 0.f } },
+        { { 0.f, ph  }, col, { 0.f, 1.f } },
+        { { pw,  ph  }, col, { 1.f, 1.f } }
+    };
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (SUCCEEDED(ID3D11DeviceContext_Map(d->ctx, (ID3D11Resource *)d->quad_vbo, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+        memcpy(m.pData, quad, sizeof(quad));
+        ID3D11DeviceContext_Unmap(d->ctx, (ID3D11Resource *)d->quad_vbo, 0);
+        UINT stride = (UINT)sizeof(SDL_Vertex);
+        UINT offset = 0;
+        ID3D11DeviceContext_IASetVertexBuffers(d->ctx, 0, 1, &d->quad_vbo, &stride, &offset);
+        ID3D11DeviceContext_IASetPrimitiveTopology(d->ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        ID3D11DeviceContext_Draw(d->ctx, 4, 0);
+    }
+}
+
 void nano_ui_d3d11_clear(NanoUiD3D11 *d, uint8_t r, uint8_t g, uint8_t b, uint8_t a)
 {
     if (!d || !d->ctx) return;
     ID3D11RenderTargetView *rtv = d->cur_target ? d->cur_target->rtv : d->swap_rtv;
     if (!rtv) return;
-    float col[4] = {
-        (float)r / 255.f,
-        (float)g / 255.f,
-        (float)b / 255.f,
-        (float)a / 255.f
-    };
-    ID3D11DeviceContext_ClearRenderTargetView(d->ctx, rtv, col);
+    if (d->cur_target) {
+        float col[4] = {
+            (float)r / 255.f,
+            (float)g / 255.f,
+            (float)b / 255.f,
+            (float)a / 255.f
+        };
+        ID3D11DeviceContext_ClearRenderTargetView(d->ctx, rtv, col);
+        return;
+    }
+    /* The DirectComposition swapchain uses DXGI_ALPHA_MODE_PREMULTIPLIED. Keep
+     * opaque windows at alpha 1.0 inside the active client rect and clear any
+     * bucketed excess outside (swap_w, swap_h) to transparent black (0,0,0,0). */
+    float eff_a = d->transparent ? ((float)a / 255.f) : 1.0f;
+    float scale_rgb = d->transparent ? eff_a : 1.0f;
+    float rf = ((float)r / 255.f) * scale_rgb;
+    float gf = ((float)g / 255.f) * scale_rgb;
+    float bf = ((float)b / 255.f) * scale_rgb;
+    if (d->swap_w < d->swap_cap_w || d->swap_h < d->swap_cap_h) {
+        static const float transparent_black[4] = { 0.f, 0.f, 0.f, 0.f };
+        ID3D11DeviceContext_ClearRenderTargetView(d->ctx, rtv, transparent_black);
+        nui_fill_solid_rect(d, (float)d->swap_w, (float)d->swap_h, rf, gf, bf, eff_a);
+    } else {
+        float col[4] = { rf, gf, bf, eff_a };
+        ID3D11DeviceContext_ClearRenderTargetView(d->ctx, rtv, col);
+    }
 }
 
 void nano_ui_d3d11_begin_pass(NanoUiD3D11 *d, float scale, int index_total)
@@ -1463,12 +1626,13 @@ int nano_ui_d3d11_copy_retain_to_swapchain(
     int dst_w,
     int dst_h,
     int stretch,
-    int premultiply)
+    int premultiply,
+    int bucketed)
 {
     if (!d || !retain || !retain->srv || src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0) {
         return 0;
     }
-    if (!nano_ui_d3d11_resize(d, dst_w, dst_h)) {
+    if (!nano_ui_d3d11_resize_live(d, dst_w, dst_h, bucketed)) {
         return 0;
     }
     if (!nano_ui_d3d11_set_target(d, NULL, NANO_D3D11_BLEND_NONE)) {
@@ -1484,33 +1648,27 @@ int nano_ui_d3d11_copy_retain_to_swapchain(
 
     float draw_w = stretch ? (float)dst_w : (float)src_w;
     float draw_h = stretch ? (float)dst_h : (float)src_h;
-    if (!stretch && (src_w < dst_w || src_h < dst_h)) {
-        const float clr[4] = { 0.f, 0.f, 0.f, premultiply ? 0.f : 1.f };
+    if (d->swap_w < d->swap_cap_w || d->swap_h < d->swap_cap_h ||
+        (!stretch && (src_w < dst_w || src_h < dst_h))) {
+        static const float clr[4] = { 0.f, 0.f, 0.f, 0.f };
         ID3D11DeviceContext_ClearRenderTargetView(d->ctx, d->swap_rtv, clr);
     }
     float u1 = (float)src_w / (float)retain->w;
     float v1 = (float)src_h / (float)retain->h;
-    nui_draw_quad(d, premultiply ? d->ps_premul : d->ps_plain, retain, NANO_D3D11_BLEND_NONE,
+    nui_draw_quad(d, premultiply ? d->ps_premul : d->ps_opaque, retain, NANO_D3D11_BLEND_NONE,
                   0.f, 0.f, draw_w, draw_h, 0.f, 0.f, u1, v1, NULL, 0);
     nui_unbind_ps_srv(d);
     return 1;
 }
 
-int nano_ui_d3d11_present(NanoUiD3D11 *d, int sync_interval, int restart)
+int nano_ui_d3d11_present(NanoUiD3D11 *d, int sync_interval, int immediate)
 {
     if (!d || !d->swap_chain) return 0;
-    UINT flags = restart ? DXGI_PRESENT_RESTART : 0;
-    UINT interval = (restart || !d->vsync) ? 0 : (UINT)(sync_interval > 0 ? sync_interval : 0);
-    HRESULT hr = IDXGISwapChain1_Present(d->swap_chain, interval, flags);
-    if (hr == DXGI_ERROR_INVALID_CALL && restart) {
-        hr = IDXGISwapChain1_Present(d->swap_chain, 0, 0);
-    }
+    UINT interval = (immediate || !d->vsync) ? 0 : (UINT)(sync_interval > 0 ? sync_interval : 0);
+    HRESULT hr = IDXGISwapChain1_Present(d->swap_chain, interval, 0);
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
         nui_handle_device_lost(d);
         return 0;
-    }
-    if (restart && d->ctx) {
-        ID3D11DeviceContext_Flush(d->ctx);
     }
     return SUCCEEDED(hr) ? 1 : 0;
 }
@@ -1601,7 +1759,10 @@ void nano_ui_d3d11_destroy_window(SDL_Window *win) { if (win) SDL_DestroyWindow(
 int nano_ui_d3d11_has_shaders(NanoUiD3D11 *d) { (void)d; return 0; }
 void nano_ui_d3d11_output_size(NanoUiD3D11 *d, int *out_w, int *out_h) { (void)d; if (out_w) *out_w = 0; if (out_h) *out_h = 0; }
 void nano_ui_d3d11_swapchain_size(NanoUiD3D11 *d, int *out_w, int *out_h) { (void)d; if (out_w) *out_w = 0; if (out_h) *out_h = 0; }
+void nano_ui_d3d11_swapchain_capacity(NanoUiD3D11 *d, int *out_w, int *out_h) { (void)d; if (out_w) *out_w = 0; if (out_h) *out_h = 0; }
+int nano_ui_d3d11_is_oversized(NanoUiD3D11 *d) { (void)d; return 0; }
 int nano_ui_d3d11_resize(NanoUiD3D11 *d, int w, int h) { (void)d; (void)w; (void)h; return 0; }
+int nano_ui_d3d11_resize_live(NanoUiD3D11 *d, int w, int h, int b) { (void)d; (void)w; (void)h; (void)b; return 0; }
 NanoUiD3D11Tex *nano_ui_d3d11_create_texture(NanoUiD3D11 *d, int w, int h, int rt) { (void)d; (void)w; (void)h; (void)rt; return NULL; }
 void nano_ui_d3d11_destroy_texture(NanoUiD3D11Tex *tex) { (void)tex; }
 int nano_ui_d3d11_update_texture(NanoUiD3D11 *d, NanoUiD3D11Tex *tex, int x, int y, int w, int h, const uint8_t *px, int p)
@@ -1623,9 +1784,9 @@ int nano_ui_d3d11_composite_effect(NanoUiD3D11 *d, NanoUiD3D11Tex *t, float px, 
 { (void)d; (void)t; (void)px; (void)py; (void)pw; (void)ph; (void)u0; (void)v0; (void)u1; (void)v1; (void)h; (void)s; (void)sl; (void)u; (void)ul; return 0; }
 void nano_ui_d3d11_blit_quad_premul(NanoUiD3D11 *d, NanoUiD3D11Tex *t, float px, float py, float pw, float ph, float u0, float v0, float u1, float v1)
 { (void)d; (void)t; (void)px; (void)py; (void)pw; (void)ph; (void)u0; (void)v0; (void)u1; (void)v1; }
-int nano_ui_d3d11_copy_retain_to_swapchain(NanoUiD3D11 *d, NanoUiD3D11Tex *r, int sw, int sh, int dw, int dh, int st, int pm)
-{ (void)d; (void)r; (void)sw; (void)sh; (void)dw; (void)dh; (void)st; (void)pm; return 0; }
-int nano_ui_d3d11_present(NanoUiD3D11 *d, int si, int rs) { (void)d; (void)si; (void)rs; return 0; }
+int nano_ui_d3d11_copy_retain_to_swapchain(NanoUiD3D11 *d, NanoUiD3D11Tex *r, int sw, int sh, int dw, int dh, int st, int pm, int bk)
+{ (void)d; (void)r; (void)sw; (void)sh; (void)dw; (void)dh; (void)st; (void)pm; (void)bk; return 0; }
+int nano_ui_d3d11_present(NanoUiD3D11 *d, int si, int imm) { (void)d; (void)si; (void)imm; return 0; }
 int nano_ui_d3d11_read_pixels(NanoUiD3D11 *d, NanoUiD3D11Tex *t, int x, int y, int w, int h, uint8_t *o)
 { (void)d; (void)t; (void)x; (void)y; (void)w; (void)h; (void)o; return 0; }
 void nano_ui_d3d11_set_vsync(NanoUiD3D11 *d, int v) { (void)d; (void)v; }

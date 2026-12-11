@@ -127,9 +127,13 @@ These are decisions already made; do not re-propose the alternatives.
   `RenderDriverAuto` on Windows creates a `WS_EX_NOREDIRECTIONBITMAP` Win32
   window wrapped in SDL3 with a triple-buffered Direct3D 11 +
   DirectComposition renderer (`packages/nano-ui-sdl/cbits/nano_ui_d3d11.c`,
-  HLSL shaders via `d3dcompiler_47.dll`) and renders inside `WM_NCCALCSIZE`
-  during modal drags with `DXGI_PRESENT_RESTART` so DWM moves the frame and
-  presents the new swapchain atomically without stretching or top-left jumps.
+  HLSL shaders via `d3dcompiler_47.dll`). During modal resize drags
+  (`WM_ENTERSIZEMOVE` to `WM_EXITSIZEMOVE`), it renders via `WM_PAINT` and an
+  on-demand `DwmFlush` vblank pacer (`packages/nano-ui-sdl/cbits/nano_ui_frame.c`)
+  into a coarsely bucketed `DXGI_ALPHA_MODE_PREMULTIPLIED` swapchain with
+  `Present(0, 0)`, avoiding `ResizeBuffers` reallocations and `WM_NCCALCSIZE`
+  stalls mid-drag while compacting back to exact client dimensions on drag exit
+  and sleeping at 0% CPU when idle.
   When D3D11 or DirectComposition is unavailable, Windows falls back to SDL's
   `"opengl"` driver (with native GLSL 150 support in
   `packages/nano-ui-sdl/cbits/nano_ui_render.c`) and then SDL's default. Do

@@ -15,7 +15,10 @@ module NanoUI.Sdl.Internal.D3D11
   , d3d11HasShaders
   , d3d11OutputSize
   , d3d11SwapchainSize
+  , d3d11SwapchainCapacity
+  , d3d11IsOversized
   , d3d11Resize
+  , d3d11ResizeLive
   , d3d11CreateTexture
   , d3d11DestroyTexture
   , d3d11UpdateTexture
@@ -201,13 +204,27 @@ foreign import ccall unsafe "nano_ui_d3d11_has_shaders"
 foreign import ccall unsafe "nano_ui_d3d11_output_size"
   d3d11OutputSize :: Ptr () -> Ptr CInt -> Ptr CInt -> IO ()
 
--- | Query the current D3D11 swapchain backbuffer dimensions in pixels.
+-- | Query the active D3D11 swapchain viewport dimensions in pixels.
 foreign import ccall unsafe "nano_ui_d3d11_swapchain_size"
   d3d11SwapchainSize :: Ptr () -> Ptr CInt -> Ptr CInt -> IO ()
 
--- | Resize the DirectComposition swapchain to @(w, h)@ pixels if changed.
+-- | Query the allocated D3D11 swapchain backbuffer capacity in pixels.
+foreign import ccall unsafe "nano_ui_d3d11_swapchain_capacity"
+  d3d11SwapchainCapacity :: Ptr () -> Ptr CInt -> Ptr CInt -> IO ()
+
+-- | Whether the allocated swapchain capacity exceeds the active viewport size.
+foreign import ccall unsafe "nano_ui_d3d11_is_oversized"
+  d3d11IsOversized :: Ptr () -> IO CInt
+
+-- | Resize the DirectComposition swapchain to exact @(w, h)@ pixels if changed.
 foreign import ccall safe "nano_ui_d3d11_resize"
   d3d11Resize :: Ptr () -> CInt -> CInt -> IO CInt
+
+-- | Resize the DirectComposition swapchain for @(w, h)@ pixels; when
+-- @bucketed /= 0@ (during modal drags), grows capacity in coarse buckets so
+-- consecutive resize steps skip @ResizeBuffers@.
+foreign import ccall safe "nano_ui_d3d11_resize_live"
+  d3d11ResizeLive :: Ptr () -> CInt -> CInt -> CInt -> IO CInt
 
 -- | Create an RGBA8 D3D11 texture (render target when the last flag is non-zero).
 foreign import ccall unsafe "nano_ui_d3d11_create_texture"
@@ -283,12 +300,13 @@ foreign import ccall unsafe "nano_ui_d3d11_blit_quad_premul"
     -> CFloat -> CFloat -> CFloat -> CFloat -> IO ()
 
 -- | Copy the used top-left region of a retained D3D11 texture onto the
--- swapchain, optionally stretching or premultiplying alpha.
+-- swapchain, optionally stretching, premultiplying alpha, or bucketing
+-- swapchain capacity during live resize.
 foreign import ccall safe "nano_ui_d3d11_copy_retain_to_swapchain"
-  d3d11CopyRetainToSwapchain :: Ptr () -> Ptr () -> CInt -> CInt -> CInt -> CInt -> CInt -> CInt -> IO CInt
+  d3d11CopyRetainToSwapchain :: Ptr () -> Ptr () -> CInt -> CInt -> CInt -> CInt -> CInt -> CInt -> CInt -> IO CInt
 
--- | Present the DirectComposition swapchain (@restart /= 0@ passes
--- @DXGI_PRESENT_RESTART@ and flushes immediately during live resize).
+-- | Present the DirectComposition swapchain (@immediate /= 0@ presents with
+-- @sync_interval = 0@ without waiting for vblank).
 foreign import ccall safe "nano_ui_d3d11_present"
   d3d11Present :: Ptr () -> CInt -> CInt -> IO CInt
 

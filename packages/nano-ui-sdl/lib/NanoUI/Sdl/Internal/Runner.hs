@@ -32,7 +32,7 @@ import NanoUI.Sdl.Internal.D3D11
   , d3d11DestroyTexture
   , d3d11OutputSize
   , d3d11Present
-  , d3d11Resize
+  , d3d11ResizeLive
   , d3d11SetTarget
   , d3dBlendAlpha
   , d3dBlendTransparentDraw
@@ -87,7 +87,7 @@ sdlDrawFrameSettling ctx ui env inp forceFull settleDirty =
   sdlDrawFrameSized ctx ui env inp Nothing forceFull settleDirty
 
 -- | Like 'sdlDrawFrameSettling', with an optional explicit output size in
--- pixels (used by Windows @WM_NCCALCSIZE@ pre-resize frames).
+-- pixels (used by Windows vblank-paced live-resize frames).
 sdlDrawFrameSized :: Context -> NanoUI () -> SdlEnv -> Input -> Maybe (Int, Int) -> Bool -> Bool -> IO Bool
 sdlDrawFrameSized ctx ui env inp mOutputSize forceFull settleDirty =
   drawFrameWithSized ctx env inp mOutputSize forceFull settleDirty (\i -> (\(_, drawData, dirty) -> (drawData, dirty)) <$> runFrame ctx i ui)
@@ -104,7 +104,7 @@ drawFrameWith ctx env inp forceFull settleDirty =
   drawFrameWithSized ctx env inp Nothing forceFull settleDirty
 
 -- | Like 'drawFrameWith', with an optional explicit output size override in
--- pixels for pre-resize frames.
+-- pixels for live-resize frames.
 drawFrameWithSized :: Context -> SdlEnv -> Input -> Maybe (Int, Int) -> Bool -> Bool -> (Input -> IO (DrawData, Bool)) -> IO Bool
 drawFrameWithSized ctx env inp mOutputSize forceFull settleDirty evaluateUi = do
   let syncImages =
@@ -260,17 +260,18 @@ presentDamagedFrameD3d11 ::
 presentDamagedFrameD3d11 ctx env d3d d3dTex direct pw ph dstW dstH scale damage drawData inResizePass t0 t1 = do
   let glyphs = glyphAtlasHandle (sdlFontCache env)
       transparent = isJust (sdlTransparent env)
-  inDrag <- if inResizePass then pure True else windowInSizeMove (sdlWindow env)
-  let syncInterval = if sdlVsync env && not inDrag then 1 else 0
-      restartFlag = if inDrag then 1 else 0
+  inDrag <- windowInSizeMove (sdlWindow env)
+  let bucketed = fromBool inDrag
+      immediate = fromBool (inDrag || inResizePass)
+      syncInterval = if sdlVsync env && not inDrag && not inResizePass then 1 else 0
   if direct
     then do
-      okResize <- (/= 0) <$> d3d11Resize d3d (fromIntegral pw) (fromIntegral ph)
+      okResize <- (/= 0) <$> d3d11ResizeLive d3d (fromIntegral pw) (fromIntegral ph) bucketed
       okTarget <- if okResize then (/= 0) <$> d3d11SetTarget d3d nullPtr d3dBlendAlpha else pure False
       when okTarget $ do
         renderDrawDataPass (sdlBatch env) nullPtr scale drawData (sdlImages env) glyphs damage
         t2 <- getMonotonicTime
-        answerScreenshotsAfter ctx (captureFrame env nullPtr) (void (d3d11Present d3d syncInterval restartFlag))
+        answerScreenshotsAfter ctx (captureFrame env nullPtr) (void (d3d11Present d3d syncInterval immediate))
         t3 <- getMonotonicTime
         notePresent env t3
         noteDebugFrame (sdlDebug env) t0 t1 t2 t3 drawData
@@ -293,7 +294,8 @@ presentDamagedFrameD3d11 ctx env d3d d3dTex direct pw ph dstW dstH scale damage 
               (fromIntegral dstH)
               (fromBool (isJust (sdlForcedScale env)))
               (fromBool transparent)
-        when okCopy $ void (d3d11Present d3d syncInterval restartFlag)
+              bucketed
+        when okCopy $ void (d3d11Present d3d syncInterval immediate)
         t3 <- getMonotonicTime
         notePresent env t3
         noteDebugFrame (sdlDebug env) t0 t1 t2 t3 drawData

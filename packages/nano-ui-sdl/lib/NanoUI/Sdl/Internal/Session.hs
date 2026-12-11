@@ -21,7 +21,8 @@ import NanoUI.Backend (Context, Input (..), clearEphemeral, emptyInput, followSy
 import NanoUI.Runner
 import NanoUI.Runner.Windows (closeWindows)
 import NanoUI.Sdl.Internal.Children
-import NanoUI.Sdl.Internal.Frame (installWin32PreResizeCb)
+import NanoUI.Sdl.Internal.D3D11 (d3d11IsOversized)
+import NanoUI.Sdl.Internal.Frame (installWin32LiveResizeCb, windowInSizeMove)
 import NanoUI.Sdl.Internal.Input
 import NanoUI.Sdl.Internal.Display (ResizeWatches (..), newResizeWatches, pushRefreshEvent, rethrowResizeFailure, scaleMoved, watchResizes)
 import NanoUI.Sdl.Internal.Window
@@ -109,10 +110,10 @@ runSdlSession options drawFn = do
       quit <- readIORef (sQuitTaken s)
       closeNow <- if quit then requestWindowClose ctx2 else pure False
       unless closeNow $
-        bracket (watchResizes watches (sdlWindow env) (resizeFrameAt s Nothing)) id $ \_ ->
+        bracket (watchResizes watches (sdlWindow env) (watchResizeFrame s)) id $ \_ ->
           bracket
             ( if sdlD3d11 env /= nullPtr
-                then installWin32PreResizeCb watches (sdlWindow env) (\w h -> resizeFrameAt s (Just (w, h)))
+                then installWin32LiveResizeCb watches (sdlWindow env) (liveResizeFrameD3d s)
                 else pure (pure ())
             )
             id
@@ -228,19 +229,40 @@ pauseVsync s paused =
   where
     env = sEnv s
 
+-- | SDL resize-watch handler: draws immediately for non-D3D11 backends and
+-- for non-modal D3D11 resizes (maximize, restore, snap, programmatic resize),
+-- deferring modal border drags on D3D11 to the vblank-paced @WM_PAINT@ handler.
+watchResizeFrame :: Session -> IO ()
+watchResizeFrame s = do
+  inDrag <- windowInSizeMove (sdlWindow env)
+  unless (sdlD3d11 env /= nullPtr && inDrag) $
+    resizeFrameAt s Nothing False
+  where
+    env = sEnv s
+
+-- | Windows D3D11 + DirectComposition modal live-resize callback invoked from
+-- @WM_PAINT@, on-demand @DwmFlush@ ticks, and @WM_EXITSIZEMOVE@. On drag exit
+-- (@inDrag == False@), forces one exact-size frame when the swapchain grew
+-- into a coarse live-drag bucket so idle VRAM shrinks back to the client size.
+liveResizeFrameD3d :: Session -> Int -> Int -> Bool -> IO ()
+liveResizeFrameD3d s w h inDrag = do
+  oversized <- if inDrag then pure False else (/= 0) <$> d3d11IsOversized (sdlD3d11 (sEnv s))
+  resizeFrameAt s (Just (w, h)) oversized
+
 -- | The resize watch's frame, drawn while Windows' modal size loop holds the
--- event loop (from either @WM_NCCALCSIZE@ with the upcoming client size or
--- SDL's resize watch), when the window's size or scale moved. Runs under the
--- drawing lock. The live context is the session's: 'syncDisplaySized' answers it.
-resizeFrameAt :: Session -> Maybe (Int, Int) -> IO ()
-resizeFrameAt s mSize = do
+-- event loop (from either the vblank-paced D3D11 live-resize handler or SDL's
+-- resize watch), when the window's size or scale moved (or @forceResize@ is
+-- set to compact a bucketed swapchain on drag exit). Runs under the drawing
+-- lock. The live context is the session's: 'syncDisplaySized' answers it.
+resizeFrameAt :: Session -> Maybe (Int, Int) -> Bool -> IO ()
+resizeFrameAt s mSize forceResize = do
   liveCtx <- readIORef (sdlCachedCtx env)
   inp <- readIORef (sPrev s)
   scale0 <- readIORef (sdlScaleRef env)
   (ctx', inpSynced) <- syncDisplaySized liveCtx env (clearEphemeral inp) mSize
   writeIORef (sPrev s) inpSynced
   scale1 <- readIORef (sdlScaleRef env)
-  unless (inputWindowSize inpSynced == inputWindowSize inp && scale1 == scale0) $ do
+  unless (not forceResize && inputWindowSize inpSynced == inputWindowSize inp && scale1 == scale0) $ do
     pauseVsync s True
     now <- getMonotonicTime
     t <- readIORef (sWatchDrawnAt s)

@@ -41,11 +41,22 @@ int nano_ui_d3d11_has_shaders(NanoUiD3D11 *d);
 /* Current window pixel size (or swapchain dimensions when the window cannot say). */
 void nano_ui_d3d11_output_size(NanoUiD3D11 *d, int *out_w, int *out_h);
 
-/* Current swapchain backbuffer dimensions in pixels. */
+/* Active swapchain viewport dimensions in pixels. */
 void nano_ui_d3d11_swapchain_size(NanoUiD3D11 *d, int *out_w, int *out_h);
 
-/* Resize the DirectComposition swapchain to (w, h) pixels if changed. */
+/* Allocated DXGI swapchain backbuffer capacity in pixels (>= swapchain_size). */
+void nano_ui_d3d11_swapchain_capacity(NanoUiD3D11 *d, int *out_w, int *out_h);
+
+/* Whether the allocated swapchain capacity exceeds the active viewport size. */
+int nano_ui_d3d11_is_oversized(NanoUiD3D11 *d);
+
+/* Resize the DirectComposition swapchain to exact (w, h) pixels if changed. */
 int nano_ui_d3d11_resize(NanoUiD3D11 *d, int w, int h);
+
+/* Resize the DirectComposition swapchain for (w, h) pixels. When bucketed != 0
+ * (during active modal resize drags), grows capacity in coarse buckets and
+ * avoids shrinking mid-drag so consecutive frames skip ResizeBuffers. */
+int nano_ui_d3d11_resize_live(NanoUiD3D11 *d, int w, int h, int bucketed);
 
 /* Texture management (RGBA8 UNORM; render_target != 0 adds RTV binding). */
 NanoUiD3D11Tex *nano_ui_d3d11_create_texture(NanoUiD3D11 *d, int w, int h, int render_target);
@@ -127,8 +138,10 @@ void nano_ui_d3d11_blit_quad_premul(
     float u1,
     float v1);
 
-/* Blit the retained texture onto the swapchain (1:1 or stretched) and present.
- * When premultiply != 0, multiplies RGB by A for DXGI_ALPHA_MODE_PREMULTIPLIED. */
+/* Blit the retained texture onto the swapchain (1:1 or stretched).
+ * When premultiply != 0, multiplies RGB by A for DXGI_ALPHA_MODE_PREMULTIPLIED;
+ * otherwise forces opaque alpha 1.0. When bucketed != 0, avoids ResizeBuffers
+ * reallocations while dragging. */
 int nano_ui_d3d11_copy_retain_to_swapchain(
     NanoUiD3D11 *d,
     NanoUiD3D11Tex *retain,
@@ -137,11 +150,12 @@ int nano_ui_d3d11_copy_retain_to_swapchain(
     int dst_w,
     int dst_h,
     int stretch,
-    int premultiply);
+    int premultiply,
+    int bucketed);
 
 /* Present the DirectComposition swapchain. sync_interval is 0 or 1;
- * restart != 0 passes DXGI_PRESENT_RESTART and flushes immediately (live resize). */
-int nano_ui_d3d11_present(NanoUiD3D11 *d, int sync_interval, int restart);
+ * immediate != 0 presents with sync_interval 0 without waiting for vblank. */
+int nano_ui_d3d11_present(NanoUiD3D11 *d, int sync_interval, int immediate);
 
 /* Read back a rectangle of RGBA32 pixels from target (or swapchain when NULL). */
 int nano_ui_d3d11_read_pixels(

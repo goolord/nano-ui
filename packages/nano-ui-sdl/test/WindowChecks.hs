@@ -67,6 +67,9 @@ foreign import ccall unsafe "nano_ui_d3d11_set_vsync"
 foreign import ccall unsafe "nano_ui_d3d11_swapchain_size"
   d3d11SwapchainSize :: Ptr () -> Ptr CInt -> Ptr CInt -> IO ()
 
+foreign import ccall unsafe "nano_ui_d3d11_swapchain_capacity"
+  d3d11SwapchainCapacity :: Ptr () -> Ptr CInt -> Ptr CInt -> IO ()
+
 foreign import ccall safe "SendMessageW"
   winSendMessageW :: Ptr () -> Word32 -> Word64 -> Int64 -> IO Int64
 
@@ -94,7 +97,7 @@ windowChecks drivers gpu = do
   fakeVsyncCheck
   resizeFailureCheck
   resizeChecks
-  d3d11PreResizeCheck
+  d3d11LiveResizeCheck
   uiScaleNaNCheck
   macosHintsCheck
   dialogStateChecks
@@ -367,25 +370,33 @@ resizeChecks =
     setWindowDecorations env DecorationsFull
 
 -- | On Windows Direct3D 11 + DirectComposition, verify that a modal resize drag
--- (@WM_ENTERSIZEMOVE@ .. @WM_NCCALCSIZE@ .. @WM_EXITSIZEMOVE@) renders once at
--- the upcoming client size inside @WM_NCCALCSIZE@ without double-drawing on the
--- following @SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED@, and that custom title-bar
--- hit-testing (@WM_NCHITTEST@) works on the @WS_EX_NOREDIRECTIONBITMAP@ HWND.
-d3d11PreResizeCheck :: IO ()
+-- (@WM_ENTERSIZEMOVE@ .. @WM_EXITSIZEMOVE@) renders through the vblank-paced
+-- live-resize handler without @watchResizes@ double-drawing, reuses a bucketed
+-- swapchain capacity across consecutive drag steps with exact 1:1 pixel output,
+-- compacts back to exact client dimensions on @WM_EXITSIZEMOVE@, and answers
+-- custom title-bar @WM_NCHITTEST@ on the @WS_EX_NOREDIRECTIONBITMAP@ HWND.
+d3d11LiveResizeCheck :: IO ()
 #if defined(mingw32_HOST_OS)
-d3d11PreResizeCheck = do
+d3d11LiveResizeCheck = do
   -- Skip when SDL_RENDER_DRIVER or dummy video is active (non-D3D11 runs).
   envDrv <- lookupEnv "SDL_RENDER_DRIVER"
   vidDrv <- lookupEnv "SDL_VIDEO_DRIVER"
   when (isNothing envDrv && vidDrv /= Just "dummy") $ do
     passes <- newIORef (0 :: Int)
     drawsAtNew <- newIORef (0 :: Int)
-    drawsAfterDrag <- newIORef (0 :: Int)
+    drawsAfterStep1 <- newIORef (0 :: Int)
     htResult <- newIORef (0 :: Int64)
-    swapRes <- newIORef ((0, 0) :: (Int, Int))
+    capStep1 <- newIORef ((0, 0) :: (Int, Int))
+    capStep2 <- newIORef ((0, 0) :: (Int, Int))
+    swapAfterExit <- newIORef ((0, 0) :: (Int, Int))
+    capAfterExit <- newIORef ((0, 0) :: (Int, Int))
     shots <- newIORef ([] :: [Maybe Screenshot])
     doneRef <- newIORef False
-    let frameOpts =
+    let readPair :: (Ptr () -> Ptr CInt -> Ptr CInt -> IO ()) -> Ptr () -> IO (Int, Int)
+        readPair fn d3d = alloca $ \pw -> alloca $ \ph -> do
+          fn d3d pw ph
+          (,) <$> (fromIntegral <$> peek pw) <*> (fromIntegral <$> peek ph)
+        frameOpts =
           options
             { sdlWindowSettings = (sdlWindowSettings options) {wsResizable = True, wsSize = Size 200 100}
             , sdlWindowDecorations = DecorationsFrame
@@ -412,8 +423,6 @@ d3d11PreResizeCheck = do
             hwnd <- BS.useAsCString sDL_PROP_WINDOW_WIN32_HWND_POINTER $ \p ->
               getPointerProperty props (PtrConst.unsafeFromPtr p) nullPtr
             when (hwnd /= nullPtr) $ do
-              -- Query current outer rect to compute exact screen point in caption
-              -- and delta from client (200x100) to (260x130) then (320x160).
               allocaBytes 16 $ \rectPtr -> do
                 okRect <- winGetWindowRect (castPtr hwnd) (castPtr rectPtr)
                 when (okRect /= 0) $ do
@@ -423,44 +432,50 @@ d3d11PreResizeCheck = do
                   bottom <- peekByteOff rectPtr 12 :: IO CInt
                   let curOuterW = right - left
                       curOuterH = bottom - top
-                      -- Caption center (x = left + curOuterW/2, y = top + 16).
                       hitX = fromIntegral (left + curOuterW `div` 2) :: Word32
                       hitY = fromIntegral (top + 16) :: Word32
                       lparam = fromIntegral ((hitY `shiftL` 16) .|. (hitX .&. 0xFFFF)) :: Int64
                   ht <- winSendMessageW (castPtr hwnd) 0x0084 0 lparam -- WM_NCHITTEST
                   writeIORef htResult ht
-                  -- Enter modal size/move: step 1 grows to 260x130 (no screenshot),
-                  -- verifying WM_NCCALCSIZE draws once without watchResizes
-                  -- double-drawing; step 2 grows to 320x160 with screenshot readback.
+                  -- Enter modal size/move: step 1 grows to 260x130, allocating
+                  -- a coarse bucketed swapchain capacity.
                   void $ winSendMessageW (castPtr hwnd) 0x0231 0 0 -- WM_ENTERSIZEMOVE
-                  void $ winSetWindowPos (castPtr hwnd) nullPtr 0 0 (curOuterW + 60) (curOuterH + 30) 0x0016 -- SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE
-                  readIORef drawsAtNew >>= writeIORef drawsAfterDrag
+                  void $ winSetWindowPos (castPtr hwnd) nullPtr 0 0 (curOuterW + 60) (curOuterH + 30) 0x0016
+                  threadDelay 45000
+                  readIORef drawsAtNew >>= writeIORef drawsAfterStep1
+                  readPair d3d11SwapchainCapacity (sdlD3d11 env) >>= writeIORef capStep1
+                  -- Step 2 grows to 320x160 inside the same bucket (no
+                  -- ResizeBuffers reallocation) and captures a 1:1 screenshot.
                   void $ winSetWindowPos (castPtr hwnd) nullPtr 0 0 (curOuterW + 120) (curOuterH + 60) 0x0016
+                  threadDelay 45000
+                  readPair d3d11SwapchainCapacity (sdlD3d11 env) >>= writeIORef capStep2
+                  -- Exit modal drag: swapchain compacts back to exact 320x160.
                   void $ winSendMessageW (castPtr hwnd) 0x0232 0 0 -- WM_EXITSIZEMOVE
-              threadDelay 40000
+              threadDelay 45000
             writeIORef doneRef True
             wake
         when done $ do
           live <- askSdlEnv
-          liftIO $ for_ live $ \env -> when (sdlD3d11 env /= nullPtr) $
-            alloca $ \pw -> alloca $ \ph -> do
-              d3d11SwapchainSize (sdlD3d11 env) pw ph
-              sw <- fromIntegral <$> peek pw
-              sh <- fromIntegral <$> peek ph
-              writeIORef swapRes (sw, sh)
+          liftIO $ for_ live $ \env -> when (sdlD3d11 env /= nullPtr) $ do
+            readPair d3d11SwapchainSize (sdlD3d11 env) >>= writeIORef swapAfterExit
+            readPair d3d11SwapchainCapacity (sdlD3d11 env) >>= writeIORef capAfterExit
           quit
-    require "d3d11PreResizeCheck completes" (completed == Just ())
+    require "d3d11LiveResizeCheck completes" (completed == Just ())
     readIORef htResult >>= requireEq "WM_NCHITTEST on DecorationsFrame caption returns HTCAPTION" 2
-    readIORef swapRes >>= requireEq "D3D11 swapchain resized inside WM_NCCALCSIZE" (320, 160)
-    -- At most 2 UI passes (initial + optional settleDirty pass), never a second present.
-    readIORef drawsAfterDrag >>= \c -> require ("WM_NCCALCSIZE renders new size without double-draw: got " ++ show c) (c >= 1 && c <= 2)
+    readIORef drawsAfterStep1 >>= \c -> require ("vblank-paced live resize renders step 1: got " ++ show c) (c >= 1)
+    c1 <- readIORef capStep1
+    c2 <- readIORef capStep2
+    require ("mid-drag swapchain capacity is bucketed (>= 512): got " ++ show c1) (fst c1 >= 512 && snd c1 >= 512)
+    requireEq "consecutive drag steps reuse swapchain capacity without ResizeBuffers" c1 c2
+    readIORef swapAfterExit >>= requireEq "active swapchain viewport after WM_EXITSIZEMOVE" (320, 160)
+    readIORef capAfterExit >>= requireEq "swapchain capacity compacts to exact size on WM_EXITSIZEMOVE" (320, 160)
     readIORef shots >>= \case
       [Just img] -> do
-        requireEq "WM_NCCALCSIZE screenshot dimensions" (320, 160) (rgbaWidth (screenshotPixels img), rgbaHeight (screenshotPixels img))
-        requireEq "right-aligned box drawn at new width inside WM_NCCALCSIZE" [200, 30, 60, 255] (pixelAt img 300 10)
-      other -> fail ("d3d11PreResizeCheck: expected one screenshot, got " ++ show (length other))
+        requireEq "live-resize screenshot dimensions" (320, 160) (rgbaWidth (screenshotPixels img), rgbaHeight (screenshotPixels img))
+        requireEq "right-aligned box drawn at exact 1:1 pixels on bucketed swapchain" [200, 30, 60, 255] (pixelAt img 300 10)
+      other -> fail ("d3d11LiveResizeCheck: expected one screenshot, got " ++ show (length other))
 #else
-d3d11PreResizeCheck = pure ()
+d3d11LiveResizeCheck = pure ()
 #endif
 
 -- | A UI scale that is not a number follows the display, as zero does, and
