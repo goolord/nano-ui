@@ -559,17 +559,90 @@ runScrollTuningTest ctx failed = do
     io (setScrollOffsetIO ctx sid 0)
     io (scrollToIO ctx sid (V2 0 120) ScrollSmooth)
     check =<< gliding
-    _ <- frameWith (\i -> i {inputScroll = V2 0 (-0.25)})
+    _ <- frameWith (\i -> i {inputScroll = V2 0 (-0.25), inputScrollSource = ScrollTrackpad})
     checkEq 0 =<< offset
     check . not =<< gliding
     check . not =<< io (anyAnimating ctx)
-    -- Fractional (trackpad) wheel deltas apply directly without starting a glide,
-    -- and sub-pixel steps accumulate across frames even with pixel-grid snapping.
-    _ <- frameWith (\i -> i {inputScroll = V2 0 0.25})
+    -- Under default ScrollSmoothDiscrete, trackpad deltas apply directly without
+    -- starting a glide, and sub-pixel steps accumulate across frames even with
+    -- pixel-grid snapping.
+    _ <- frameWith (\i -> i {inputScroll = V2 0 0.25, inputScrollSource = ScrollTrackpad})
     checkEq 15 =<< offset
     check . not =<< gliding
-    replicateM_ 4 (frameWith (\i -> i {inputScroll = V2 0 0.005}))
+    replicateM_ 4 (frameWith (\i -> i {inputScroll = V2 0 0.005, inputScrollSource = ScrollTrackpad}))
     checkEq 16 =<< offset
+    -- ScrollSmoothTrackpad: discrete mouse notches apply instantly and cancel
+    -- glides; unphased trackpad deltas glide smoothly; platform-phased trackpad
+    -- deltas (e.g. macOS native momentum) apply directly without double-smoothing.
+    io (setScrollTuningIO ctx defaultScrollTuning {scrollWheelStep = 60, scrollSmoothTime = 0.2, scrollSmoothMode = ScrollSmoothTrackpad})
+    io (setScrollOffsetIO ctx sid 0)
+    checkEq 60 =<< (notch >> offset)
+    check . not =<< gliding
+    io (setScrollOffsetIO ctx sid 0)
+    tpPartial <- frameWith (\i -> i {inputScroll = V2 0 1, inputScrollSource = ScrollTrackpad}) >> offset
+    check (tpPartial > 0 && tpPartial < 60)
+    check =<< gliding
+    -- A mouse notch mid-glide cancels the trackpad glide and lands immediately.
+    mouseAfter <- notch >> offset
+    checkEq (fromIntegral (round (tpPartial + 60) :: Int)) mouseAfter
+    check . not =<< gliding
+    -- Unphased trackpad glides smoothly to exact target and settles.
+    io (setScrollOffsetIO ctx sid 0)
+    _ <- frameWith (\i -> i {inputScroll = V2 0 0.5, inputScrollSource = ScrollTrackpad})
+    check =<< gliding
+    replicateM_ 35 frame
+    checkEq 30 =<< offset
+    check . not =<< gliding
+    -- Platform-phased trackpad (fingers or native momentum) applies 1:1 directly.
+    io (setScrollOffsetIO ctx sid 0)
+    _ <- wheelWith (OnWidget sid) (V2 0 0.25) ScrollTrackpad ScrollPhaseBegan
+    checkEq 15 =<< offset
+    check . not =<< gliding
+    _ <- wheelWith (OnWidget sid) (V2 0 0.25) ScrollTrackpad ScrollPhaseChanged
+    checkEq 30 =<< offset
+    check . not =<< gliding
+    _ <- wheelWith (OnWidget sid) (V2 0 0.25) ScrollTrackpad ScrollPhaseEnded
+    checkEq 45 =<< offset
+    check . not =<< gliding
+    _ <- wheelWith (OnWidget sid) (V2 0 0.25) ScrollTrackpad ScrollPhaseMomentum
+    checkEq 60 =<< offset
+    check . not =<< gliding
+    -- ScrollSmoothNone makes all wheel input instant while keeping explicit
+    -- ScrollSmooth commands gliding.
+    io (setScrollTuningIO ctx defaultScrollTuning {scrollWheelStep = 60, scrollSmoothTime = 0.2, scrollSmoothMode = ScrollSmoothNone})
+    io (setScrollOffsetIO ctx sid 0)
+    checkEq 60 =<< (notch >> offset)
+    check . not =<< gliding
+    _ <- wheelTrackpad (OnWidget sid) (V2 0 0.5)
+    checkEq 90 =<< offset
+    check . not =<< gliding
+    io (scrollToIO ctx sid (V2 0 180) ScrollSmooth)
+    check =<< gliding
+    -- wheelScrollBehavior matches every mode/source/phase combination.
+    checkEq ScrollInstant (wheelScrollBehavior ScrollSmoothNone ScrollMouse ScrollPhaseNone)
+    checkEq ScrollInstant (wheelScrollBehavior ScrollSmoothNone ScrollTrackpad ScrollPhaseNone)
+    checkEq ScrollSmooth (wheelScrollBehavior ScrollSmoothDiscrete ScrollMouse ScrollPhaseNone)
+    checkEq ScrollInstant (wheelScrollBehavior ScrollSmoothDiscrete ScrollTrackpad ScrollPhaseNone)
+    checkEq ScrollInstant (wheelScrollBehavior ScrollSmoothTrackpad ScrollMouse ScrollPhaseNone)
+    checkEq ScrollSmooth (wheelScrollBehavior ScrollSmoothTrackpad ScrollTrackpad ScrollPhaseNone)
+    checkEq ScrollInstant (wheelScrollBehavior ScrollSmoothTrackpad ScrollTrackpad ScrollPhaseBegan)
+    checkEq ScrollInstant (wheelScrollBehavior ScrollSmoothTrackpad ScrollTrackpad ScrollPhaseMomentum)
+    checkEq ScrollSmooth (wheelScrollBehavior ScrollSmoothAll ScrollMouse ScrollPhaseNone)
+    checkEq ScrollSmooth (wheelScrollBehavior ScrollSmoothAll ScrollTrackpad ScrollPhaseNone)
+    checkEq ScrollInstant (wheelScrollBehavior ScrollSmoothAll ScrollTrackpad ScrollPhaseEnded)
+    -- ScrollSmoothAll smooths both mouse notches and unphased trackpad deltas,
+    -- while keeping platform-phased trackpad deltas direct.
+    io (setScrollTuningIO ctx defaultScrollTuning {scrollWheelStep = 60, scrollSmoothTime = 0.2, scrollSmoothMode = ScrollSmoothAll})
+    io (setScrollOffsetIO ctx sid 0)
+    mAll <- notch >> offset
+    check (mAll > 0 && mAll < 60)
+    check =<< gliding
+    io (setScrollOffsetIO ctx sid 0)
+    tpAll <- wheelTrackpad (OnWidget sid) (V2 0 0.5) >> offset
+    check (tpAll > 0 && tpAll < 30)
+    check =<< gliding
+    _ <- wheelWith (OnWidget sid) (V2 0 0.25) ScrollTrackpad ScrollPhaseMomentum
+    check . not =<< gliding
     -- Non-finite scrollSmoothTime falls back to instant scrolling without
     -- leaving an animation running.
     io (setScrollTuningIO ctx defaultScrollTuning {scrollWheelStep = 60, scrollSmoothTime = 0 / 0})

@@ -35,6 +35,7 @@ module NanoUI.Internal.Context.Types
   , AnimationState (..)
   , initialAnimationState
   , ScrollTuning (..)
+  , ScrollSmoothMode (..)
   , defaultScrollTuning
   , ScrollAxes (..)
   , ScrollGlide (..)
@@ -612,27 +613,55 @@ initialAnimationState = AnimationState
   , asViewTouched = IS.empty
   }
 
--- | How far one wheel notch scrolls, and how long a scroll takes to settle.
--- One setting for the whole context; a single scroller can take its own step
--- (see @setScrollStep@).
+-- | Which wheel inputs use smooth spring scrolling when 'scrollSmoothTime' is
+-- positive. Programmatic commands ('NanoUI.scrollTo', 'NanoUI.scrollBy',
+-- 'NanoUI.scrollPages', 'NanoUI.scrollIntoView', 'NanoUI.scrollRectIntoView')
+-- choose their own 'ScrollBehavior' per call regardless of this mode.
+data ScrollSmoothMode
+  = ScrollSmoothNone
+  -- ^ Apply all mouse-wheel and trackpad scroll deltas directly; only
+  -- programmatic commands that pass 'ScrollSmooth' glide with the spring.
+  | ScrollSmoothDiscrete
+  -- ^ Smooth discrete mouse-wheel notches ('ScrollMouse') with the spring;
+  -- apply trackpad deltas ('ScrollTrackpad') directly. This is the default in
+  -- 'defaultScrollTuning'.
+  | ScrollSmoothTrackpad
+  -- ^ Smooth unphased trackpad deltas ('ScrollTrackpad' with
+  -- 'ScrollPhaseNone') with the spring; apply platform-phased trackpad streams
+  -- (such as macOS AppKit, which report non-'ScrollPhaseNone' phases) and
+  -- discrete mouse-wheel notches ('ScrollMouse') directly. Note that some
+  -- platforms (such as Windows Precision Touchpads and libinput) may already
+  -- generate inertial wheel deltas without reporting gesture phases.
+  | ScrollSmoothAll
+  -- ^ Smooth both discrete mouse-wheel notches and unphased trackpad deltas;
+  -- apply platform-phased trackpad streams directly.
+  deriving (Eq, Ord, Show, Enum, Bounded)
+
+-- | How far one wheel notch scrolls, how long a smooth scroll takes to settle,
+-- and which scroll devices are smoothed. One setting for the whole context; a
+-- single scroller can take its own step (see @setScrollStep@).
 data ScrollTuning = ScrollTuning
   { scrollWheelStep :: Float
   -- ^ Pixels one wheel notch scrolls. The default, 60 logical pixels, is
   -- about three text lines, which is what Windows and most desktops send a
   -- notch as.
   , scrollSmoothTime :: Float
-  -- ^ Seconds a scroll takes to cover most of the distance to its target.
+  -- ^ Seconds a smooth scroll takes to cover 95% of the distance to its target.
   -- @0@ (the default) lands on it in the same frame.
+  , scrollSmoothMode :: ScrollSmoothMode
+  -- ^ Which scroll inputs smooth with the spring when 'scrollSmoothTime' is
+  -- positive (default: 'ScrollSmoothDiscrete').
   }
   deriving (Eq, Show)
 
 -- | Immediate scrolling by 60 logical pixels per wheel step. An app may set a
--- font-relative step ('NanoUI.setScrollTuning').
+-- font-relative step or enable smooth scrolling ('NanoUI.setScrollTuning').
 defaultScrollTuning :: ScrollTuning
 defaultScrollTuning =
   ScrollTuning
     { scrollWheelStep = 60
     , scrollSmoothTime = 0
+    , scrollSmoothMode = ScrollSmoothDiscrete
     }
 
 -- | Which axes a scroller moves on, and how an offset in window axes (x
@@ -679,10 +708,6 @@ data ScrollState = ScrollState
   -- ^ Each scroller's last placement. Kept out of the store: a nested
   -- scroller's viewport moves whenever one around it scrolls, and a store
   -- change would keep that frame from repainting as a scroll.
-  , ssPreciseAt :: !Double
-  -- ^ Monotonic timestamp of the most recent fractional wheel event
-  -- (trackpad / precision touchpad). Within a short window, wheel events
-  -- apply directly so native inertial momentum is not double-smoothed.
   }
 
 -- | Default tuning with no glides or published scroller geometry.
@@ -693,7 +718,6 @@ initialScrollState =
     , ssGlides = IM.empty
     , ssCached = IS.empty
     , ssViews = IM.empty
-    , ssPreciseAt = 0
     }
 
 -- | Drawing's fitted layout keyed by envelope size, line height, content key,

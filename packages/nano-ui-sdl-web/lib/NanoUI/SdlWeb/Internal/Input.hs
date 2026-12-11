@@ -11,7 +11,8 @@
 -- *  2 motion: @x@, @y@ in CSS pixels
 -- *  3 button: @a@ the DOM button number, @b@ 1 down or 0 up
 -- *  4 leave: the pointer left the canvas
--- *  5 scroll: @x@, @y@ in wheel notches, positive right and down
+-- *  5 scroll: @a@ 1 for trackpad or 0 for mouse wheel, @x@, @y@ in wheel
+--    notches, positive right and down
 -- *  6 key: @a@ the key ('decodeKey'), @b@ 1 down or 0 up
 -- *  7 character typed: @a@ the code point
 -- *  8 composition: @a@ characters to follow as kind 9, @b@ the caret,
@@ -41,16 +42,19 @@ import qualified Data.Text as T
 import Data.Word (Word8)
 import Foreign.Ptr (Ptr)
 import Foreign.Storable (peekByteOff)
-import NanoUI (V2 (..), v2Add)
+import NanoUI (V2 (..))
 import NanoUI.Backend
   ( Input (..)
   , Key (..)
   , Modifiers
+  , ScrollPhase (..)
+  , ScrollSource (..)
   , UiCursorKind (..)
   , applyComposition
   , applyKey
   , applyMouseButton
   , applyPointerLeave
+  , applyScroll
   , keypadKey
   , modifiersFromBits
   , mouseButtonNumber
@@ -64,7 +68,7 @@ data WebEvent
   | EvMotion !Float !Float !Modifiers
   | EvButton !Int !Bool !Modifiers
   | EvLeave
-  | EvScroll !Float !Float
+  | EvScroll !Float !Float !ScrollSource
   | EvKey !(Maybe Key) !Bool !Modifiers
   -- ^ 'Nothing' for a modifier key, which changes only the modifiers.
   | EvChar !Char
@@ -132,7 +136,7 @@ decodeEventBatch zoom carried buf n = case carried of
             2 -> next (EvMotion (x / zoom) (y / zoom) mods)
             3 -> next (EvButton a (b /= 0) mods)
             4 -> next EvLeave
-            5 -> next (EvScroll x y)
+            5 -> next (EvScroll x y (if a /= 0 then ScrollTrackpad else ScrollMouse))
             6 -> next (EvKey (decodeKey numLock a) (b /= 0) mods)
             7
               | typed a -> next (EvChar (chr a))
@@ -178,7 +182,7 @@ applyWebEvent inp = \case
   EvButton btn down mods -> (applyMouseButton (mouseButtonNumber (btn + 1)) down inp) {inputModifiers = mods}
   -- A drag keeps its pointer ('applyPointerLeave').
   EvLeave -> applyPointerLeave inp
-  EvScroll dx dy -> inp {inputScroll = v2Add (inputScroll inp) (V2 dx dy)}
+  EvScroll dx dy src -> applyScroll (V2 dx dy) src ScrollPhaseNone inp
   -- 'applyKey' tells auto-repeats from presses because the key is held.
   EvKey key down mods -> (maybe inp (\k -> applyKey k down inp) key) {inputModifiers = mods}
   EvChar ch -> inp {inputChars = T.snoc (inputChars inp) ch}

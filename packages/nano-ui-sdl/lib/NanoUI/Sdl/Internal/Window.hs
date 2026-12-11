@@ -78,7 +78,7 @@ import NanoUI.Sdl.Internal.Pacing
 import NanoUI.Sdl.Internal.Screenshot (captureFrame, captureScreenshot, saveScreenshot)
 import NanoUI.Sdl.Internal.Error (sdlFail)
 import NanoUI.Sdl.Internal.Chrome.Types (clearChromeState, newChromeState)
-import NanoUI.Sdl.Internal.Frame (WindowDecorations (..), applyDecorations, applyMacosDefaults, decorationsBorderless, framedWindow, installWin32ResizeHook, refreshNativeFrame)
+import NanoUI.Sdl.Internal.Frame (WindowDecorations (..), applyDecorations, applyMacosDefaults, decorationsBorderless, framedWindow, installScrollHook, installWin32ResizeHook, refreshNativeFrame, removeScrollHook)
 import NanoUI.Sdl.Internal.Cursor (destroyCursors, initCursors)
 import NanoUI.Sdl.Internal.Font
 import NanoUI.Ttf.Internal.Support (syncSdlFontCache)
@@ -87,7 +87,7 @@ import NanoUI.Sdl.Internal.Gpu (createWindowAndGpuRenderer, rendererHasGpu, rend
 import NanoUI.Sdl.Internal.NanoUIFont (NanoUIFont (..))
 import NanoUI.Internal.Debug (newDebugSampler)
 import NanoUI.Sdl.Internal.Image (destroyImageAtlas, newImageAtlas)
-import NanoUI.Sdl.Internal.Input (newTextInputSync)
+import NanoUI.Sdl.Internal.Input (newTextInputSync, resetScrollClassifier)
 import NanoUI.Sdl.Internal.Render (destroyRenderBatch, newRenderBatch)
 import NanoUI.Sdl.Internal.WindowOptions
 import SDL3.Sys.Bindgen.Hints
@@ -506,6 +506,7 @@ startSdl = do
     (unlessM (initSafe (SDL_InitFlags (fromIntegral sDL_INIT_VIDEO))) (sdlFail "SDL_Init(SDL_INIT_VIDEO) failed"))
     (const quitSafe)
   liftIO applyMacosDefaults
+  mkAcquire (resetScrollClassifier >> installScrollHook) (const (removeScrollHook >> resetScrollClassifier))
   liftIO $ unlessM initRefreshEvent (sdlFail "SDL_RegisterEvents failed for refresh wake")
   liftIO disableUnusedWindowEvents
 

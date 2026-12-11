@@ -80,6 +80,7 @@ module NanoUI.Internal.Context
   , linkScrollAxes
   -- Scroll tuning
   , ScrollTuning (..)
+  , ScrollSmoothMode (..)
   , defaultScrollTuning
   , getScrollTuning
   , setScrollTuning
@@ -111,7 +112,7 @@ module NanoUI.Internal.Context
   , scrollIntoView
   , scrollRectIntoView
   -- Scroll glide
-  , noteWheelPrecise
+  , wheelScrollBehavior
   , applyScrollTarget
   , scrollTargetOffset
   , scrollGliding

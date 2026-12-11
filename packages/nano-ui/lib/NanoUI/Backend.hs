@@ -130,7 +130,10 @@ module NanoUI.Backend
     --
     -- Keys go through 'applyKey', which tracks presses, releases and held
     -- keys; mouse buttons through 'applyMouseButton' (numbered with
-    -- 'mouseButtonNumber'); dropped files through 'appendDropEvent'. When the
+    -- 'mouseButtonNumber'); scroll deltas through 'applyScroll' with their
+    -- 'ScrollSource' and 'ScrollPhase' (falling back to 'classifyScrollSource'
+    -- when the platform does not report device metadata); dropped files
+    -- through 'appendDropEvent'. When the
     -- pointer leaves the window, 'applyPointerLeave' moves it off every
     -- widget, unless a button is held. While one is, the backend keeps
     -- delivering motion and the release from outside the window (capturing
@@ -150,6 +153,11 @@ module NanoUI.Backend
     -- comes before its one command key ('inputKeys'). A backend's own loop
     -- should batch events the same way.
   , Input (..)
+  , ScrollSource (..)
+  , ScrollPhase (..)
+  , applyScroll
+  , isFractionalScroll
+  , classifyScrollSource
   , Key (..)
   , Modifiers (..)
   , MouseButton (..)

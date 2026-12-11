@@ -32,18 +32,243 @@
  *   windows so the window keeps square corners like on Windows.
  *   nano_ui_apply_macos_defaults also registers volatile NSUserDefaults for
  *   held-key repeat and trackpad scroll momentum after SDL_Init.
+ *
+ * Scroll source metadata (Windows and macOS):
+ *   SDL_MouseWheelEvent does not carry whether a scroll came from a mouse
+ *   wheel or a trackpad, nor macOS NSEvent gesture phases. An SDL event watch
+ *   installed for the session captures native scroll metadata synchronously
+ *   inside SDL_PushEvent (Win32 GetCurrentInputMessageSource and raw
+ *   WM_MOUSEWHEEL delta on Windows; AppKit hasPreciseScrollingDeltas, phase,
+ *   and momentumPhase on macOS) into a bounded lock-protected ring buffer
+ *   keyed by (timestamp, windowID), consumed when decoding the SDL event.
  */
+
+#include <SDL3/SDL.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#define NANO_SCROLL_SRC_UNKNOWN  0
+#define NANO_SCROLL_SRC_MOUSE    1
+#define NANO_SCROLL_SRC_TRACKPAD 2
+
+#define NANO_SCROLL_PHASE_NONE     0
+#define NANO_SCROLL_PHASE_BEGAN    1
+#define NANO_SCROLL_PHASE_CHANGED  2
+#define NANO_SCROLL_PHASE_ENDED    3
+#define NANO_SCROLL_PHASE_MOMENTUM 4
+
+#if defined(_WIN32) || defined(__APPLE__)
+
+#define NANO_SCROLL_RING_CAP 64
+#define NANO_SCROLL_MAX_AGE_NS 5000000000ULL
+
+typedef struct {
+    Uint64 timestamp;
+    Uint32 window_id;
+    Uint32 x_bits;
+    Uint32 y_bits;
+    Uint8 source;
+    Uint8 phase;
+    Uint8 used;
+} nano_ui_scroll_meta;
+
+static SDL_SpinLock s_scroll_lock = 0;
+static nano_ui_scroll_meta s_scroll_ring[NANO_SCROLL_RING_CAP];
+static int s_scroll_write = 0;
+static int s_scroll_count = 0;
+static int s_scroll_watch_refs = 0;
+
+static Uint32 nano_ui_float_bits(float v)
+{
+    Uint32 bits = 0;
+    memcpy(&bits, &v, sizeof(bits));
+    return bits;
+}
+
+static void nano_ui_push_scroll_meta(
+    Uint64 ts,
+    Uint32 win_id,
+    float x,
+    float y,
+    Uint8 source,
+    Uint8 phase)
+{
+    Uint32 xb = nano_ui_float_bits(x);
+    Uint32 yb = nano_ui_float_bits(y);
+    SDL_LockSpinlock(&s_scroll_lock);
+    if (!s_scroll_ring[s_scroll_write].used) {
+        s_scroll_count++;
+    }
+    s_scroll_ring[s_scroll_write].timestamp = ts;
+    s_scroll_ring[s_scroll_write].window_id = win_id;
+    s_scroll_ring[s_scroll_write].x_bits = xb;
+    s_scroll_ring[s_scroll_write].y_bits = yb;
+    s_scroll_ring[s_scroll_write].source = source;
+    s_scroll_ring[s_scroll_write].phase = phase;
+    s_scroll_ring[s_scroll_write].used = 1;
+    s_scroll_write = (s_scroll_write + 1) % NANO_SCROLL_RING_CAP;
+    SDL_UnlockSpinlock(&s_scroll_lock);
+}
+
+static void nano_ui_clear_scroll_meta(void)
+{
+    SDL_LockSpinlock(&s_scroll_lock);
+    for (int i = 0; i < NANO_SCROLL_RING_CAP; i++) {
+        s_scroll_ring[i].used = 0;
+    }
+    s_scroll_write = 0;
+    s_scroll_count = 0;
+    SDL_UnlockSpinlock(&s_scroll_lock);
+}
+
+/* Pop the oldest matching native metadata entry for an SDL_EVENT_MOUSE_WHEEL
+ * event, keying on (timestamp, windowID, raw x bits, raw y bits) so same-tick
+ * diagonal wheel pairs cannot steal each other's entry. Also expires stale
+ * entries from dropped or flushed events. */
+int nano_ui_take_scroll_meta(
+    Uint64 ts,
+    Uint32 win_id,
+    float x,
+    float y,
+    int *out_source,
+    int *out_phase)
+{
+    int found = 0;
+    Uint32 xb = nano_ui_float_bits(x);
+    Uint32 yb = nano_ui_float_bits(y);
+    SDL_LockSpinlock(&s_scroll_lock);
+    if (s_scroll_count > 0) {
+        for (int i = 0; i < NANO_SCROLL_RING_CAP; i++) {
+            int idx = (s_scroll_write + i) % NANO_SCROLL_RING_CAP;
+            if (!s_scroll_ring[idx].used) {
+                continue;
+            }
+            if (!found
+                && s_scroll_ring[idx].timestamp == ts
+                && s_scroll_ring[idx].window_id == win_id
+                && s_scroll_ring[idx].x_bits == xb
+                && s_scroll_ring[idx].y_bits == yb) {
+                if (out_source) {
+                    *out_source = (int)s_scroll_ring[idx].source;
+                }
+                if (out_phase) {
+                    *out_phase = (int)s_scroll_ring[idx].phase;
+                }
+                s_scroll_ring[idx].used = 0;
+                s_scroll_count--;
+                found = 1;
+                break;
+            }
+            if (ts > s_scroll_ring[idx].timestamp
+                && (ts - s_scroll_ring[idx].timestamp) > NANO_SCROLL_MAX_AGE_NS) {
+                s_scroll_ring[idx].used = 0;
+                s_scroll_count--;
+            }
+        }
+    }
+    SDL_UnlockSpinlock(&s_scroll_lock);
+    return found;
+}
+
+#endif
 
 #ifdef _WIN32
 
 #include <windows.h>
 
+#ifndef WM_MOUSEHWHEEL
+#define WM_MOUSEHWHEEL 0x020E
+#endif
+#ifndef WHEEL_DELTA
+#define WHEEL_DELTA 120
+#endif
+
 /* Properties stored on each subclassed HWND so multiple windows work
  * independently: the previous WndProc, whether DecorationsFrame WM_NCCALCSIZE
- * is active, and whether Win32's modal size/move loop is currently running. */
+ * is active, whether Win32's modal size/move loop is currently running, and
+ * whether RegisterTouchpadCapableWindow succeeded on this HWND. */
 static const WCHAR *NANO_UI_OLD_PROC = L"NanoUIOldWndProc";
 static const WCHAR *NANO_UI_NATIVE_FRAME = L"NanoUINativeFrame";
 static const WCHAR *NANO_UI_IN_SIZEMOVE = L"NanoUIInSizeMove";
+static const WCHAR *NANO_UI_TOUCHPAD_CAPABLE = L"NanoUITouchpadCapable";
+
+typedef struct {
+    DWORD deviceType;
+    DWORD originId;
+} NANO_INPUT_MESSAGE_SOURCE;
+
+static const DWORD NANO_IMDT_MOUSE    = 0x00000002UL;
+static const DWORD NANO_IMDT_TOUCHPAD = 0x00000010UL;
+static const DWORD NANO_IMO_HARDWARE  = 0x00000001UL;
+
+typedef BOOL (WINAPI *nano_get_input_source_fn)(NANO_INPUT_MESSAGE_SOURCE *);
+typedef BOOL (WINAPI *nano_register_touchpad_win_fn)(HWND, BOOL);
+
+static nano_get_input_source_fn s_get_input_source = NULL;
+static nano_register_touchpad_win_fn s_register_touchpad_win = NULL;
+static int s_scroll_apis_loaded = 0;
+
+/* Scoped Win32 scroll classification active while CallWindowProcW dispatches
+ * WM_MOUSEWHEEL / WM_MOUSEHWHEEL into SDL's window procedure on the UI thread. */
+static Uint8 s_win32_wheel_source = NANO_SCROLL_SRC_UNKNOWN;
+static DWORD s_win32_wheel_thread = 0;
+
+static void nano_ui_load_scroll_apis(void)
+{
+    if (!s_scroll_apis_loaded) {
+        HMODULE user32 = GetModuleHandleW(L"user32.dll");
+        if (user32) {
+            s_get_input_source = (nano_get_input_source_fn)(void *)GetProcAddress(
+                user32, "GetCurrentInputMessageSource");
+            s_register_touchpad_win = (nano_register_touchpad_win_fn)(void *)GetProcAddress(
+                user32, "RegisterTouchpadCapableWindow");
+        }
+        s_scroll_apis_loaded = 1;
+    }
+}
+
+static bool SDLCALL nano_ui_scroll_watch(void *userdata, SDL_Event *event)
+{
+    (void)userdata;
+    if (!event || event->type != SDL_EVENT_MOUSE_WHEEL) {
+        return true;
+    }
+    if (s_win32_wheel_source != NANO_SCROLL_SRC_UNKNOWN
+        && GetCurrentThreadId() == s_win32_wheel_thread) {
+        nano_ui_push_scroll_meta(
+            event->wheel.timestamp,
+            event->wheel.windowID,
+            event->wheel.x,
+            event->wheel.y,
+            s_win32_wheel_source,
+            NANO_SCROLL_PHASE_NONE);
+    }
+    return true;
+}
+
+void nano_ui_install_scroll_hook(void)
+{
+    if (s_scroll_watch_refs == 0) {
+        if (!SDL_AddEventWatch(nano_ui_scroll_watch, NULL)) {
+            return;
+        }
+    }
+    s_scroll_watch_refs++;
+}
+
+void nano_ui_remove_scroll_hook(void)
+{
+    if (s_scroll_watch_refs <= 0) {
+        return;
+    }
+    s_scroll_watch_refs--;
+    if (s_scroll_watch_refs == 0) {
+        SDL_RemoveEventWatch(nano_ui_scroll_watch, NULL);
+        nano_ui_clear_scroll_meta();
+    }
+}
 
 /* How far the frame reaches beyond the window you can see, across and down.
  * The per-monitor calls are Windows 10 and later, so they are looked up
@@ -149,9 +374,51 @@ static LRESULT CALLBACK nano_ui_frame_proc(HWND hwnd, UINT msg, WPARAM wparam, L
         return 0;
     }
 
+    /* Classify WM_MOUSEWHEEL / WM_MOUSEHWHEEL before forwarding to SDL's
+     * window procedure so the synchronous SDL_EVENT_MOUSE_WHEEL event watch
+     * receives Win32's device-source metadata. */
+    if (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL) {
+        Uint8 src = NANO_SCROLL_SRC_UNKNOWN;
+        short raw_delta = (short)HIWORD(wparam);
+        if (s_get_input_source) {
+            NANO_INPUT_MESSAGE_SOURCE ims;
+            ims.deviceType = 0;
+            ims.originId = 0;
+            if (s_get_input_source(&ims)) {
+                if (ims.deviceType == NANO_IMDT_TOUCHPAD) {
+                    src = NANO_SCROLL_SRC_TRACKPAD;
+                } else if (ims.deviceType == NANO_IMDT_MOUSE
+                    && GetPropW(hwnd, NANO_UI_TOUCHPAD_CAPABLE) != NULL
+                    && ims.originId == NANO_IMO_HARDWARE
+                    && raw_delta != 0
+                    && (raw_delta % WHEEL_DELTA) == 0) {
+                    src = NANO_SCROLL_SRC_MOUSE;
+                }
+            }
+        }
+        if (src == NANO_SCROLL_SRC_UNKNOWN && raw_delta != 0 && (raw_delta % WHEEL_DELTA) != 0) {
+            src = NANO_SCROLL_SRC_TRACKPAD;
+        }
+        Uint8 prev_src = s_win32_wheel_source;
+        DWORD prev_tid = s_win32_wheel_thread;
+        s_win32_wheel_source = src;
+        s_win32_wheel_thread = GetCurrentThreadId();
+        LRESULT res = old ? CallWindowProcW(old, hwnd, msg, wparam, lparam)
+                          : DefWindowProcW(hwnd, msg, wparam, lparam);
+        s_win32_wheel_source = prev_src;
+        s_win32_wheel_thread = prev_tid;
+        return res;
+    }
+
     /* Restore the previous window procedure and remove window properties
      * before destruction. */
     if (msg == WM_NCDESTROY && old) {
+        if (GetPropW(hwnd, NANO_UI_TOUCHPAD_CAPABLE)) {
+            if (s_register_touchpad_win) {
+                s_register_touchpad_win(hwnd, FALSE);
+            }
+            RemovePropW(hwnd, NANO_UI_TOUCHPAD_CAPABLE);
+        }
         SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)old);
         RemovePropW(hwnd, NANO_UI_OLD_PROC);
         RemovePropW(hwnd, NANO_UI_NATIVE_FRAME);
@@ -177,6 +444,10 @@ static int nano_ui_ensure_subclass(HWND hwnd)
         return 0;
     }
     SetPropW(hwnd, NANO_UI_OLD_PROC, (HANDLE)old);
+    nano_ui_load_scroll_apis();
+    if (s_register_touchpad_win && s_register_touchpad_win(hwnd, TRUE)) {
+        SetPropW(hwnd, NANO_UI_TOUCHPAD_CAPABLE, (HANDLE)(INT_PTR)1);
+    }
     return 1;
 }
 
@@ -253,14 +524,10 @@ void nano_ui_native_frame_outset(void *window, int *across, int *down)
 
 #elif defined(__APPLE__)
 
-#include <SDL3/SDL.h>
 #include <objc/message.h>
 #include <objc/objc.h>
 #include <objc/runtime.h>
 #include <pthread.h>
-#include <stdbool.h>
-#include <stddef.h>
-#include <string.h>
 
 /* AppKit constants from <AppKit/NSWindow.h>. Keeping this file plain C avoids
  * Objective-C compiler driver quirks in Cabal/GHC while calling AppKit through
@@ -873,6 +1140,131 @@ void nano_ui_apply_macos_defaults(void)
         nano_ui_msg_void_id(defaults, "registerDefaults:", dict);
     }
     nano_ui_pop_pool(pool);
+}
+
+/* Scope AppKit NSEvent scroll metadata strictly to active
+ * -[SDL3Cocoa_WindowListener scrollWheel:] dispatch so synthetic SDL_PushEvent
+ * calls never inherit a stale [NSApp currentEvent] and non-Cocoa drivers
+ * (such as dummy/offscreen in headless tests) never touch AppKit. */
+static IMP s_orig_scroll_wheel = (IMP)NULL;
+static id s_cocoa_scroll_event = (id)NULL;
+static pthread_once_t s_scroll_swizzle_once = PTHREAD_ONCE_INIT;
+
+static void nano_ui_hook_scroll_wheel(id self, SEL _cmd, id event)
+{
+    id prev = s_cocoa_scroll_event;
+    s_cocoa_scroll_event = event;
+    ((void (*)(id, SEL, id))s_orig_scroll_wheel)(self, _cmd, event);
+    s_cocoa_scroll_event = prev;
+}
+
+static void nano_ui_install_cocoa_scroll_swizzle(void)
+{
+    Class listener_cls = objc_getClass("SDL3Cocoa_WindowListener");
+    nano_ui_swizzle(
+        listener_cls,
+        "scrollWheel:",
+        (IMP)nano_ui_hook_scroll_wheel,
+        &s_orig_scroll_wheel,
+        3,
+        "v");
+}
+
+static bool SDLCALL nano_ui_scroll_watch(void *userdata, SDL_Event *event)
+{
+    (void)userdata;
+    if (!event || event->type != SDL_EVENT_MOUSE_WHEEL || !pthread_main_np()) {
+        return true;
+    }
+    id ev = s_cocoa_scroll_event;
+    if (!ev) {
+        return true;
+    }
+    BOOL precise = nano_ui_responds(ev, "hasPreciseScrollingDeltas")
+        ? nano_ui_msg_bool(ev, "hasPreciseScrollingDeltas")
+        : NO;
+    unsigned long phase = nano_ui_responds(ev, "phase")
+        ? nano_ui_msg_ulong(ev, "phase")
+        : 0UL;
+    unsigned long mom = nano_ui_responds(ev, "momentumPhase")
+        ? nano_ui_msg_ulong(ev, "momentumPhase")
+        : 0UL;
+    Uint8 src = precise ? NANO_SCROLL_SRC_TRACKPAD : NANO_SCROLL_SRC_MOUSE;
+    Uint8 ph = NANO_SCROLL_PHASE_NONE;
+    if (mom != 0UL) {
+        ph = NANO_SCROLL_PHASE_MOMENTUM;
+    } else if ((phase & (1UL | 32UL)) != 0UL) {
+        ph = NANO_SCROLL_PHASE_BEGAN;
+    } else if ((phase & (4UL | 2UL)) != 0UL) {
+        ph = NANO_SCROLL_PHASE_CHANGED;
+    } else if ((phase & (8UL | 16UL)) != 0UL) {
+        ph = NANO_SCROLL_PHASE_ENDED;
+    }
+    nano_ui_push_scroll_meta(
+        event->wheel.timestamp,
+        event->wheel.windowID,
+        event->wheel.x,
+        event->wheel.y,
+        src,
+        ph);
+    return true;
+}
+
+void nano_ui_install_scroll_hook(void)
+{
+    if (s_scroll_watch_refs == 0) {
+        const char *driver = SDL_GetCurrentVideoDriver();
+        if (!driver || strcmp(driver, "cocoa") != 0) {
+            return;
+        }
+        pthread_once(&s_scroll_swizzle_once, nano_ui_install_cocoa_scroll_swizzle);
+        if (!s_orig_scroll_wheel) {
+            return;
+        }
+        if (!SDL_AddEventWatch(nano_ui_scroll_watch, NULL)) {
+            return;
+        }
+    }
+    s_scroll_watch_refs++;
+}
+
+void nano_ui_remove_scroll_hook(void)
+{
+    if (s_scroll_watch_refs <= 0) {
+        return;
+    }
+    s_scroll_watch_refs--;
+    if (s_scroll_watch_refs == 0) {
+        SDL_RemoveEventWatch(nano_ui_scroll_watch, NULL);
+        nano_ui_clear_scroll_meta();
+    }
+}
+
+#else
+
+void nano_ui_install_scroll_hook(void)
+{
+}
+
+void nano_ui_remove_scroll_hook(void)
+{
+}
+
+int nano_ui_take_scroll_meta(
+    Uint64 ts,
+    Uint32 win_id,
+    float x,
+    float y,
+    int *out_source,
+    int *out_phase)
+{
+    (void)ts;
+    (void)win_id;
+    (void)x;
+    (void)y;
+    (void)out_source;
+    (void)out_phase;
+    return 0;
 }
 
 #endif

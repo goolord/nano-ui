@@ -116,6 +116,7 @@ class NanoUiSdlWeb {
     this.fontList = new Uint8Array(0);
     this.fontBytes = new Uint8Array(0);
     this.picked = new Uint8Array(0);
+    this.lastTrackpadWheelMs = 0;
   }
 
   // ---------------------------------------------------------------- setup
@@ -410,11 +411,45 @@ class NanoUiSdlWeb {
     canvas.addEventListener("contextmenu", (e) => e.preventDefault());
     canvas.addEventListener("wheel", (e) => {
       e.preventDefault();
+      if (e.deltaX === 0 && e.deltaY === 0) return;
       // Notches, as SDL reports the wheel: a line is a third of one, and a
       // pixel delta a hundredth.
       const unit = e.deltaMode === 1 ? 1 / 3 : e.deltaMode === 2 ? 3 : 1 / 100;
-      this.push(EV_SCROLL, 0, 0, 0, NanoUiSdlWeb.mods(e), e.deltaX * unit, e.deltaY * unit);
+      const src = this.classifyWheel(e);
+      this.push(EV_SCROLL, src, 0, 0, NanoUiSdlWeb.mods(e), e.deltaX * unit, e.deltaY * unit);
     }, { passive: false });
+  }
+
+  // Classify a DOM WheelEvent as mouse wheel (0) or trackpad (1). Line and
+  // page delta modes are always discrete; pixel-mode events whose wheelDelta
+  // is not a multiple of 120 (or with fine, fractional, or diagonal deltas)
+  // indicate a trackpad, with a short continuation window for occasional
+  // whole ticks.
+  classifyWheel(e) {
+    if (e.deltaX === 0 && e.deltaY === 0) return 0;
+    const now = performance.now();
+    if (e.deltaMode !== 0) {
+      this.lastTrackpadWheelMs = 0;
+      return 0;
+    }
+    const singleAxis = e.deltaX === 0 || e.deltaY === 0;
+    let wholeWheel = false;
+    if (typeof e.wheelDeltaY === "number" || typeof e.wheelDeltaX === "number") {
+      const wd = e.deltaY !== 0 ? e.wheelDeltaY : e.wheelDeltaX;
+      wholeWheel = singleAxis && typeof wd === "number" && wd !== 0 && Math.abs(wd) % 120 === 0;
+    } else {
+      const d = e.deltaY !== 0 ? e.deltaY : e.deltaX;
+      wholeWheel = singleAxis && Number.isInteger(d) && Math.abs(d) >= 100 && Math.abs(d) % 100 === 0;
+    }
+    if (!wholeWheel) {
+      this.lastTrackpadWheelMs = now;
+      return 1;
+    }
+    if (this.lastTrackpadWheelMs > 0 && now - this.lastTrackpadWheelMs < 150) {
+      return 1;
+    }
+    this.lastTrackpadWheelMs = 0;
+    return 0;
   }
 
   // The key code decodeKey reads: positive for a key that types a

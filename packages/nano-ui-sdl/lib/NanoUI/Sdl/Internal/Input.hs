@@ -16,6 +16,7 @@ module NanoUI.Sdl.Internal.Input
   , scaleEventPositions
   , hasPointerEvent
   , sdlKey
+  , resetScrollClassifier
   , TextInputSync
   , newTextInputSync
   , syncTextInput
@@ -39,19 +40,22 @@ import Foreign.Marshal.Alloc (alloca)
 import Foreign.Marshal.Utils (maybePeek, with)
 import Foreign.Ptr (Ptr)
 import Foreign.Storable (Storable (..))
+import GHC.Clock (getMonotonicTime)
 import GHC.Records.Compat (getField)
+import System.IO.Unsafe (unsafePerformIO)
 import SDL3.Sys.Bindgen.Runtime.PtrConst qualified as PtrConst
-import NanoUI (Rect (..), V2 (..), WidgetId (..), v2Add)
+import NanoUI (Rect (..), V2 (..), WidgetId (..))
 import NanoUI.Backend
 import NanoUI.Sdl.Internal.Display (refreshEventType)
+import NanoUI.Sdl.Internal.Frame (takeScrollMeta)
 import SDL3.Sys.Bindgen.Events (SDL_Event (..), SDL_EventType (..), SDL_KeyboardEvent)
 import SDL3.Sys.Bindgen.Events qualified as Events
 import SDL3.Sys.Events (pollEventSafe, waitEventSafe, waitEventTimeoutSafe)
 import SDL3.Sys.Bindgen.Keycode (SDL_Keycode (..), SDL_Keymod (..))
 import SDL3.Sys.Bindgen.Keycode qualified as K
 import SDL3.Sys.Bindgen.Rect (SDL_Rect (..))
-import SDL3.Sys.Bindgen.Stdinc (Uint32 (..))
-import SDL3.Sys.Bindgen.Video (SDL_Window)
+import SDL3.Sys.Bindgen.Stdinc (Uint32 (..), Uint64 (..))
+import SDL3.Sys.Bindgen.Video (SDL_Window, SDL_WindowID (..))
 import SDL3.Sys.Bindgen.Keyboard (SDL_TextInputType (..), sDL_PROP_TEXTINPUT_TYPE_NUMBER)
 import SDL3.Sys.Bindgen.Keyboard qualified as Keyboard
 import SDL3.Sys.Keyboard (getModState, setTextInputAreaSafe, startTextInputWithPropertiesSafe, stopTextInputSafe)
@@ -85,7 +89,9 @@ data SdlEvent
   -- for 'EvMouseMotion'.
   | EvMouseLeave
   -- ^ The pointer left the window.
-  | EvScroll V2
+  | EvScroll !V2 !ScrollSource !ScrollPhase
+  -- ^ Scroll delta in wheel steps, paired with the detected device source and
+  -- platform gesture phase.
   | EvDrop DropEvent
   | EvRefresh
   | EvWindowRedraw
@@ -188,15 +194,51 @@ decodeWindowEvent refreshTy p = do
       Events.SDL_EVENT_WINDOW_MOUSE_LEAVE -> winEv EvMouseLeave
       Events.SDL_EVENT_MOUSE_BUTTON_DOWN -> mouseButton p True >>= winEv
       Events.SDL_EVENT_MOUSE_BUTTON_UP -> mouseButton p False >>= winEv
-      Events.SDL_EVENT_MOUSE_WHEEL -> do
-        we <- peek p.wheel
-        winEv (EvScroll (v2 (getField @"x" we) (negate (getField @"y" we))))
+      Events.SDL_EVENT_MOUSE_WHEEL -> decodeScrollEvent p >>= winEv
       Events.SDL_EVENT_DROP_FILE -> dropEvent p DropFile >>= winEv
       Events.SDL_EVENT_DROP_TEXT -> dropEvent p DropText >>= winEv
       Events.SDL_EVENT_DROP_BEGIN -> dropEvent p DropBegin >>= winEv
       Events.SDL_EVENT_DROP_COMPLETE -> dropEvent p DropComplete >>= winEv
       Events.SDL_EVENT_DROP_POSITION -> dropEvent p DropPosition >>= winEv
       _ -> pure Nothing
+
+-- | Timestamp (seconds) of the most recent trackpad scroll event, used for
+-- fallback stream classification when a platform does not attach native
+-- scroll-source metadata (Linux, older Windows, or synthetic events).
+{-# NOINLINE lastTrackpadScrollRef #-}
+lastTrackpadScrollRef :: IORef Double
+lastTrackpadScrollRef = unsafePerformIO (newIORef 0)
+
+-- | Clear the fallback trackpad-stream timestamp between sessions or tests.
+resetScrollClassifier :: IO ()
+resetScrollClassifier = writeIORef lastTrackpadScrollRef 0
+
+decodeScrollEvent :: Ptr SDL_Event -> IO SdlEvent
+decodeScrollEvent p = do
+  we <- peek p.wheel
+  let rawX = getField @"x" we
+      rawY = getField @"y" we
+      delta = v2 rawX (negate rawY)
+      Uint64 ts = getField @"timestamp" we
+      SDL_WindowID (Uint32 winId) = getField @"windowID" we
+  -- Always use monotonic seconds for the continuation window: SDL's X11
+  -- XInput2 backend supplies millisecond event timestamps instead of
+  -- nanoseconds, while the raw SDL timestamp still keys 'takeScrollMeta'.
+  nowSec <- getMonotonicTime
+  mMeta <- takeScrollMeta ts winId rawX rawY
+  (src, phase) <- case mMeta of
+    Just (ScrollMouse, ph) -> do
+      writeIORef lastTrackpadScrollRef 0
+      pure (ScrollMouse, ph)
+    Just (ScrollTrackpad, ph) -> do
+      writeIORef lastTrackpadScrollRef nowSec
+      pure (ScrollTrackpad, ph)
+    Nothing -> do
+      prevAt <- readIORef lastTrackpadScrollRef
+      let (src', nextAt) = classifyScrollSource nowSec prevAt delta
+      when (nextAt /= prevAt) (writeIORef lastTrackpadScrollRef nextAt)
+      pure (src', ScrollPhaseNone)
+  pure (EvScroll delta src phase)
 
 v2 :: CFloat -> CFloat -> V2
 v2 x y = V2 (realToFrac x) (realToFrac y)
@@ -341,7 +383,7 @@ applyEvent inp ev =
     EvMouseMotion pos _ -> inp {inputMousePos = pos}
     EvMouseButton btn down pos _ -> (applyMouseButton btn down inp) {inputMousePos = pos}
     EvMouseLeave -> applyPointerLeave inp
-    EvScroll delta -> inp {inputScroll = v2Add (inputScroll inp) delta}
+    EvScroll delta src phase -> applyScroll delta src phase inp
     EvDrop dropEv -> inp {inputDrops = appendDropEvent dropEv (inputDrops inp)}
     EvEditing txt start len -> applyComposition txt start len inp
     EvFocusLost -> releaseAllKeys (applyComposition "" 0 0 inp)

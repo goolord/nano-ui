@@ -9,6 +9,7 @@ module NanoUI.Internal.Context.Scroll
   , linkScrollAxes
     -- * Tuning
   , ScrollTuning (..)
+  , ScrollSmoothMode (..)
   , defaultScrollTuning
   , getScrollTuning
   , setScrollTuning
@@ -40,7 +41,7 @@ module NanoUI.Internal.Context.Scroll
   , scrollIntoView
   , scrollRectIntoView
     -- * Glide
-  , noteWheelPrecise
+  , wheelScrollBehavior
   , applyScrollTarget
   , scrollTargetOffset
   , scrollGliding
@@ -55,11 +56,11 @@ import Data.IORef (modifyIORef', readIORef, writeIORef)
 import Data.IntMap.Strict qualified as IM
 import Data.IntSet qualified as IS
 import Data.Maybe (fromMaybe)
-import GHC.Clock (getMonotonicTime)
 import NanoUI.Internal.Context.Core (damageWidget, modifyStore, getPrevRect, getStore, publishLayoutSlots, recordLayoutRead, setStore, writeSlots)
 import NanoUI.Internal.Context.Types
 import NanoUI.Internal.Draw qualified as Draw
 import NanoUI.Internal.Id (WidgetId)
+import NanoUI.Internal.Input (ScrollPhase (..), ScrollSource (..))
 import NanoUI.Internal.Store (SlotSpec, SlotWrites, WidgetStore, deleteSpec, fieldFloat, findSlot, findSpec, insertSpec, lookupSpec, ownSlotSpec, slotWriteOr, specKey, specWrite, specWriteOr)
 import NanoUI.Internal.Store.Slots (slotScrollAxes, slotScrollCross, slotScrollLinkX, slotScrollLinkY, slotScrollPending, slotScrollRange, slotScrollStep, slotTextAreaScroll)
 import NanoUI.Internal.Types (DamageBounds (..), Rect (..), V2 (..), clamp, onGrid, v2Add, v2X, v2Y)
@@ -164,13 +165,15 @@ linkScrollAxes ctx yWid xWid = do
 -- Tuning
 -- =============================================================================
 
--- | Wheel step and glide time for every scroller in this context.
+-- | Wheel step, smooth-scroll settling time, and smooth-scroll mode for every
+-- scroller in this context.
 getScrollTuning :: Context -> IO ScrollTuning
 getScrollTuning ctx = ssTuning <$> readIORef (ctxScrollState ctx)
 
--- | Set the wheel step and glide time. Raising 'scrollWheelStep' makes the
--- wheel cover more ground per notch; a nonzero 'scrollSmoothTime' turns every
--- wheel notch and every 'ScrollSmooth' command into a glide.
+-- | Set the wheel step, smooth-scroll settling time, and smooth-scroll mode.
+-- Raising 'scrollWheelStep' makes the wheel cover more ground per notch; a
+-- positive 'scrollSmoothTime' smooths the inputs selected by
+-- 'scrollSmoothMode' as well as explicit 'ScrollSmooth' commands.
 setScrollTuning :: Context -> ScrollTuning -> IO ()
 setScrollTuning ctx tuning =
   modifyIORef' (ctxScrollState ctx) $ \st -> st {ssTuning = tuning}
@@ -464,36 +467,24 @@ scrollToward ctx wid pick behavior = do
 hasSmoothTime :: Float -> Bool
 hasSmoothTime smooth = smooth > 0 && not (isInfinite smooth)
 
--- | Window (seconds) after a fractional wheel delta during which whole deltas
--- are still treated as part of a precise trackpad stream rather than discrete
--- mouse-wheel notches.
-preciseWheelWindow :: Double
-preciseWheelWindow = 0.15
-
--- | Whether a wheel delta carries a fractional component (emitted by trackpads
--- and precision touchpads, unlike notched scroll wheels).
-isFractionalWheel :: V2 -> Bool
-isFractionalWheel (V2 x y) = not (isWhole x && isWhole y)
-  where
-    isWhole v = not (abs v < 1e6) || abs (v - fromIntegral (round v :: Int)) < 1e-3
-
--- | Classify a non-zero wheel delta as precise (trackpad / precision touchpad)
--- or discrete (notched mouse wheel), updating the context's recent-precise
--- window. When smooth scrolling is off ('scrollSmoothTime' <= 0), skips the
--- clock read and answers 'True'.
-noteWheelPrecise :: Context -> V2 -> IO Bool
-noteWheelPrecise ctx delta = do
-  st <- readIORef (ctxScrollState ctx)
-  if not (hasSmoothTime (scrollSmoothTime (ssTuning st)))
-    then pure True
-    else do
-      now <- getMonotonicTime
-      if isFractionalWheel delta
-        then do
-          writeIORef (ctxScrollState ctx) $! st {ssPreciseAt = now}
-          pure True
-        else
-          pure (ssPreciseAt st > 0 && now - ssPreciseAt st < preciseWheelWindow)
+-- | Decide whether a wheel event glides smoothly or applies directly under
+-- 'ScrollSmoothMode'. Platform-phased trackpad streams (such as macOS AppKit
+-- with native momentum) always apply directly so the spring does not
+-- double-smooth platform physics.
+wheelScrollBehavior :: ScrollSmoothMode -> ScrollSource -> ScrollPhase -> ScrollBehavior
+wheelScrollBehavior mode source phase =
+  case source of
+    ScrollMouse ->
+      case mode of
+        ScrollSmoothNone -> ScrollInstant
+        ScrollSmoothDiscrete -> ScrollSmooth
+        ScrollSmoothTrackpad -> ScrollInstant
+        ScrollSmoothAll -> ScrollSmooth
+    ScrollTrackpad ->
+      case (mode, phase) of
+        (ScrollSmoothTrackpad, ScrollPhaseNone) -> ScrollSmooth
+        (ScrollSmoothAll, ScrollPhaseNone) -> ScrollSmooth
+        _ -> ScrollInstant
 
 -- | Move a scroller to a clamped window-axis target, starting or retargeting a
 -- smooth critically-damped spring glide when @behavior@ is 'ScrollSmooth' and

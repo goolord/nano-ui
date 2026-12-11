@@ -36,17 +36,18 @@ import qualified Data.ByteString as BS
 import qualified Data.Vector.Unboxed as U
 import Data.Word (Word8)
 import Foreign.ForeignPtr (newForeignPtr_)
+import Foreign.Marshal.Alloc (allocaBytes)
 import Foreign.Ptr (Ptr, castPtr, nullPtr)
 import Foreign.Storable (peekByteOff, pokeByteOff, pokeElemOff)
 import NanoUI (NanoUI, Rect (..), Shader, ShaderKind (..), UiCursorKind (..), V2 (..), askInput, box, button, column, colorRGB, fixedWH, label, shaderBox, withShader)
 import NanoUI.Shader.Raw (emptyShaderProgram, rawLayerShader, rawShader)
 import NanoUI.Backend
-  ( Composition (..), Damage (..), DrawCmd (..), DrawData (..), Input (..), Key (..), Layer (..), ShaderProgram (..), glyphAtlasPages
+  ( Composition (..), Damage (..), DrawCmd (..), DrawData (..), Input (..), Key (..), Layer (..), ScrollSource (..), ShaderProgram (..), emptyInput, glyphAtlasPages
   , emptyEffectSpans, emptyShaderCalls, emptyUniformBytes
   , glyphPageTextureId, pixelEdges, snapDamage, vertexSize
   )
 import NanoUI.SdlWeb.Internal.Host
-import NanoUI.SdlWeb.Internal.Input (cssCursor, decodeKey)
+import NanoUI.SdlWeb.Internal.Input (WebEvent (..), applyWebEvent, cssCursor, decodeEvents, decodeKey)
 import NanoUI.SdlWeb.Internal.Render (DrawCommand (..), drawCommands')
 import NanoUI.SdlWeb.Internal.Session (SdlWebOptions (..), WebFrame, defaultSdlWebOptions, runWebSession)
 import NanoUI.Testing (runFrame)
@@ -311,6 +312,25 @@ pureChecks failed = do
   check failed "decodeKey keypad under Num Lock" (decodeKey True (-(300 + 55)) == Just (KeyChar '7'))
   check failed "decodeKey keypad without Num Lock" (decodeKey False (-(300 + 55)) == Just KeyHome)
   check failed "decodeKey modifier" (decodeKey False 0 == Nothing)
+  let mouseWheel = applyWebEvent emptyInput (EvScroll 0 1 ScrollMouse)
+      tpWheel = applyWebEvent emptyInput (EvScroll 0 0.25 ScrollTrackpad)
+  check failed "applyWebEvent scroll mouse source" (inputScroll mouseWheel == V2 0 1 && inputScrollSource mouseWheel == ScrollMouse)
+  check failed "applyWebEvent scroll trackpad source" (inputScroll tpWheel == V2 0 0.25 && inputScrollSource tpWheel == ScrollTrackpad)
+  allocaBytes (2 * eventRecordSize) $ \buf -> do
+    let writeRec i (kind, a, b, c, mods, x, y, z) = do
+          let off = i * eventRecordSize
+          pokeByteOff buf off (fromIntegral kind :: Int32)
+          pokeByteOff buf (off + 4) (fromIntegral a :: Int32)
+          pokeByteOff buf (off + 8) (fromIntegral b :: Int32)
+          pokeByteOff buf (off + 12) (fromIntegral c :: Int32)
+          pokeByteOff buf (off + 16) (fromIntegral mods :: Int32)
+          pokeByteOff buf (off + 20) (x :: Float)
+          pokeByteOff buf (off + 24) (y :: Float)
+          pokeByteOff buf (off + 28) (z :: Float)
+    writeRec 0 (5 :: Int, 0 :: Int, 0 :: Int, 0 :: Int, 0 :: Int, 0 :: Float, 1 :: Float, 0 :: Float)
+    writeRec 1 (5, 1, 0, 0, 0, 0, 0.25, 0)
+    decoded <- decodeEvents 1 buf 2
+    check failed "decodeEvents scroll source field" (decoded == [EvScroll 0 1 ScrollMouse, EvScroll 0 0.25 ScrollTrackpad])
   -- Commands that continue each other's indices with one texture and clip
   -- join; a command outside the damage is dropped.
   dd <- fakeDrawData

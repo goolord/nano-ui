@@ -57,6 +57,8 @@ module NanoUI.Testing.Sim
   , doubleClick
   , drag
   , wheel
+  , wheelWith
+  , wheelTrackpad
   , cursorAt
   , pointerCursor
   , hotId
@@ -327,10 +329,21 @@ drag from to steps = do
   mapM_ (\k -> frameWith (\i -> i {inputMousePos = step k})) [1 .. n]
   release
 
--- | Hover the target for a frame, then turn the wheel there by @d@
+-- | Hover the target for a frame, then turn the mouse wheel there by @d@
 -- (positive @y@ scrolls down).
 wheel :: HasCallStack => Target -> V2 -> Sim a a
-wheel t d = moveTo t >> frameWith (\i -> i {inputScroll = d})
+wheel t d = wheelWith t d ScrollMouse ScrollPhaseNone
+
+-- | Hover the target for a frame, then scroll there with an explicit
+-- 'ScrollSource' and 'ScrollPhase'.
+wheelWith :: HasCallStack => Target -> V2 -> ScrollSource -> ScrollPhase -> Sim a a
+wheelWith t d src phase =
+  moveTo t >> frameWith (\i -> i {inputScroll = d, inputScrollSource = src, inputScrollPhase = phase})
+
+-- | Hover the target for a frame, then scroll there as an unphased trackpad
+-- ('ScrollTrackpad', 'ScrollPhaseNone').
+wheelTrackpad :: HasCallStack => Target -> V2 -> Sim a a
+wheelTrackpad t d = wheelWith t d ScrollTrackpad ScrollPhaseNone
 
 -- | The pointer cursor after a frame with the pointer on the target.
 cursorAt :: HasCallStack => Target -> Sim a UiCursorKind

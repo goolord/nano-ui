@@ -9,12 +9,14 @@ module NanoUI.Rgfw.Internal.Input
   , pollRgfwEvents
   , prepareRgfwEvent
   , decodeRgfwEvents
+  , classifyRgfwScroll
   , applyRgfwEvent
   , isRgfwButtonEdge
   , isRgfwClose
   , mapRgfwCursor
   ) where
 
+import Control.Monad (when)
 import Data.Bits (complement, (.&.), (.|.))
 import Data.Char (chr, isControl, isDigit, toLower)
 import Data.IORef (IORef, readIORef, writeIORef)
@@ -22,15 +24,21 @@ import Data.Maybe (mapMaybe)
 import qualified Data.Text as T
 import Data.Word (Word8, Word32)
 import Foreign.Ptr (Ptr)
-import NanoUI (V2 (..), v2Add)
+import GHC.Clock (getMonotonicTime)
+import NanoUI (V2 (..))
 import NanoUI.Backend
   ( Input (..)
   , Key (..)
   , Modifiers (..)
+  , ScrollPhase (..)
+  , ScrollSource (..)
   , applyKey
   , applyMouseButton
   , applyPointerLeave
+  , applyScroll
+  , classifyScrollSource
   , cursorFallback
+  , isFractionalScroll
   , keypadKey
   , modifiersFromBits
   , mouseButtonNumber
@@ -145,7 +153,7 @@ data RgfwEvent
   | RgfwEvMotion !Float !Float
   | RgfwEvButton !Word8 !Bool
   | RgfwEvLeave -- ^ the pointer left the window
-  | RgfwEvScroll !Float !Float
+  | RgfwEvScroll !Float !Float !ScrollSource
   | RgfwEvChar !Char -- ^ typed character
   | RgfwEvKey !Word32 !Word8 !Bool -- ^ key, modifiers, down (including repeats) or up
   | RgfwEvFocusLost -- ^ the window lost keyboard focus
@@ -154,11 +162,11 @@ data RgfwEvent
 -- | Drain the RGFW queue, recording scale changes for the next sync, which
 -- reads the window size itself. Character keys are remapped to the current
 -- layout (@layoutKey@).
-pollRgfwEvents :: R.Window -> Ptr R.RGFW_event -> IORef Float -> IORef Float -> IO [RgfwEvent]
-pollRgfwEvents win evPtr scaleRef monScaleRef = do
+pollRgfwEvents :: R.Window -> Ptr R.RGFW_event -> IORef Float -> IORef Float -> IORef Double -> IO [RgfwEvent]
+pollRgfwEvents win evPtr scaleRef monScaleRef lastTrackpadRef = do
   raw <- drain []
   scale <- readIORef scaleRef
-  pure (decodeRgfwEvents scale raw)
+  classifyRgfwScroll lastTrackpadRef (decodeRgfwEvents scale raw)
   where
     drain acc =
       R.pollEvent win evPtr >>= \case
@@ -201,7 +209,13 @@ decodeRgfwEvents scale = mapMaybe $ \case
   R.EventMouseMotion x y -> Just (RgfwEvMotion (fromIntegral x / scale) (fromIntegral y / scale))
   R.EventMouseButton btn down -> Just (RgfwEvButton btn down)
   -- RGFW's wheel is positive up and left; the input's is down and right.
-  R.EventMouseScroll dx dy -> Just (RgfwEvScroll (negate dx) (negate dy))
+  R.EventMouseScroll dx dy
+    | dx == 0 && dy == 0 -> Nothing
+    | otherwise ->
+        let nx = negate dx
+            ny = negate dy
+            src = if isFractionalScroll (V2 nx ny) then ScrollTrackpad else ScrollMouse
+         in Just (RgfwEvScroll nx ny src)
   R.EventOther t
     | t == R.rgfw_mouseLeave -> Just RgfwEvLeave
     | t == R.rgfw_windowFocusOut -> Just RgfwEvFocusLost
@@ -216,6 +230,30 @@ decodeRgfwEvents scale = mapMaybe $ \case
   R.EventKeyChar ch | not (isControl ch) && not (ch >= '\xF700' && ch <= '\xF747') -> Just (RgfwEvChar ch)
   _ -> Nothing
 
+-- | Refine decoded scroll events across frames using the shared trackpad
+-- continuation window ('classifyScrollSource'), so occasional whole-valued
+-- ticks in a continuous trackpad stream stay classified as 'ScrollTrackpad'.
+classifyRgfwScroll :: IORef Double -> [RgfwEvent] -> IO [RgfwEvent]
+classifyRgfwScroll lastTrackpadRef evs
+  | not (any isScroll evs) = pure evs
+  | otherwise = do
+      now <- getMonotonicTime
+      lastTp <- readIORef lastTrackpadRef
+      let (lastTp', evs') = go now lastTp evs
+      when (lastTp' /= lastTp) (writeIORef lastTrackpadRef lastTp')
+      pure evs'
+  where
+    isScroll = \case RgfwEvScroll {} -> True; _ -> False
+    go _ !tp [] = (tp, [])
+    go !now !tp (e : rest) = case e of
+      RgfwEvScroll dx dy _ ->
+        let (!src, !tp') = classifyScrollSource now tp (V2 dx dy)
+            (!tpFinal, rest') = go now tp' rest
+         in (tpFinal, RgfwEvScroll dx dy src : rest')
+      _ ->
+        let (!tpFinal, rest') = go now tp rest
+         in (tpFinal, e : rest')
+
 -- | Accumulate a decoded event into frame input. The caller handles close
 -- and resize events separately; motion coordinates are already scaled by decoding.
 applyRgfwEvent :: Input -> RgfwEvent -> Input
@@ -228,7 +266,7 @@ applyRgfwEvent inp ev = case ev of
   RgfwEvButton btn down -> applyMouseButton (mouseButtonNumber (fromIntegral btn + 1)) down inp
   -- A drag keeps its pointer ('applyPointerLeave').
   RgfwEvLeave -> applyPointerLeave inp
-  RgfwEvScroll dx dy -> inp {inputScroll = v2Add (inputScroll inp) (V2 dx dy)}
+  RgfwEvScroll dx dy src -> applyScroll (V2 dx dy) src ScrollPhaseNone inp
   RgfwEvChar c -> inp {inputChars = T.snoc (inputChars inp) c}
   -- 'applyKey' detects auto-repeat because the key is already held.
   RgfwEvKey k m down ->

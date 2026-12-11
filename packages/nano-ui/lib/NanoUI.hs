@@ -160,8 +160,10 @@ module NanoUI
     -- > metrics <- getScrollMetrics sid
     -- > (picked, _) <- scrollWith' (fillW . fillH) (visibleRows metrics)
     --
-    -- 'setScrollTuning' configures wheel step distance and smooth-scroll
-    -- duration globally; 'setScrollStep' overrides the wheel step for one
+    -- 'setScrollTuning' configures wheel step distance, smooth-scroll
+    -- duration, and 'ScrollSmoothMode' globally; 'wheelScrollBehavior' maps a
+    -- frame's 'ScrollSource' and 'ScrollPhase' under that mode for custom
+    -- scroll widgets; 'setScrollStep' overrides the wheel step for one
     -- scroll container. Tab and 'requestFocus' scroll focused widgets into
     -- view automatically.
   , ScrollPolicy (..)
@@ -177,6 +179,8 @@ module NanoUI
   , scrollConfigured
   , scrollConfigured'
   , ScrollTuning (..)
+  , ScrollSmoothMode (..)
+  , wheelScrollBehavior
   , defaultScrollTuning
   , getScrollTuning
   , setScrollTuning
@@ -1104,6 +1108,8 @@ module NanoUI
     --
     -- > runSdlApp defaultSdlOptions {sdlAppShouldQuit = pressedOnceIn KeyEscape} view
   , Input (..)
+  , ScrollSource (..)
+  , ScrollPhase (..)
   , Pressable (..)
   , Key (..)
   , Modifiers (..)
@@ -1202,8 +1208,10 @@ import NanoUI.Internal.Context
   , ScrollAxes (..)
   , ScrollBehavior (..)
   , ScrollMetrics (..)
+  , ScrollSmoothMode (..)
   , ScrollTuning (..)
   , defaultScrollTuning
+  , wheelScrollBehavior
   )
 import NanoUI.Internal.Draw (TextFont (..), defaultTextFont)
 import NanoUI.Internal.Font (FontMetrics (..), lineWidth)

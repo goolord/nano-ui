@@ -17,15 +17,16 @@ import NanoUI (V2 (..))
 import NanoUI.Backend
 import NanoUI.Testing.Assert (require)
 import SDL3.Sys.Bindgen.Events
-  (SDL_MouseButtonEvent (..), SDL_MouseMotionEvent (..), SDL_RenderEvent (..), SDL_WindowEvent (..))
+  (SDL_MouseButtonEvent (..), SDL_MouseMotionEvent (..), SDL_MouseWheelEvent (..), SDL_RenderEvent (..), SDL_WindowEvent (..))
 import SDL3.Sys.Bindgen.Events qualified as Events
 import SDL3.Sys.Bindgen.Keycode
   ( SDL_Keymod (..), sDLK_1, sDLK_A, sDLK_EQUALS, sDLK_F1, sDLK_F12, sDLK_F13, sDLK_F24, sDLK_KP_4, sDLK_KP_5
   , sDLK_KP_ENTER, sDLK_KP_PLUS, sDLK_LSHIFT, sDLK_PAGEDOWN, sDLK_RETURN, sDLK_SPACE, sDL_KMOD_NONE, sDL_KMOD_NUM
   )
 import SDL3.Sys.Bindgen.Mouse (sDL_BUTTON_MIDDLE, sDL_BUTTON_X1, sDL_BUTTON_X2)
+import SDL3.Sys.Bindgen.Mouse qualified as Mouse
 import SDL3.Sys.Events (pushEvent)
-import "nano-ui-sdl" NanoUI.Sdl.Internal.Input (SdlEvent (..), applyEvent, pollEvents, sdlKey)
+import "nano-ui-sdl" NanoUI.Sdl.Internal.Input (SdlEvent (..), applyEvent, pollEvents, resetScrollClassifier, sdlKey)
 import "nano-ui-sdl" NanoUI.Sdl.Internal.Url (encodeUrl, stripFileFragment)
 
 checks :: String -> [(String, Bool)] -> IO ()
@@ -75,6 +76,13 @@ inputChecks = do
       , inputChars typed == "X" && inputModifiers typed == shift
       )
     , ("a click keeps the modifiers of the keys before it", inputModifiers ctrlClick == ctrl)
+    , ("whole wheel delta classifies as ScrollMouse", classifyScrollSource 10 0 (V2 0 1) == (ScrollMouse, 0))
+    , ("fractional wheel delta classifies as ScrollTrackpad", classifyScrollSource 10 0 (V2 0 0.25) == (ScrollTrackpad, 10))
+    , ("whole delta within trackpad window stays ScrollTrackpad", classifyScrollSource 10.05 10 (V2 0 1) == (ScrollTrackpad, 10))
+    , ("whole delta after trackpad window returns to ScrollMouse and resets timestamp", classifyScrollSource 10.3 10 (V2 0 1) == (ScrollMouse, 0))
+    , ("applyScroll records source and phase",
+        let s = applyScroll (V2 0 0.5) ScrollTrackpad ScrollPhaseMomentum emptyInput
+         in inputScroll s == V2 0 0.5 && inputScrollSource s == ScrollTrackpad && inputScrollPhase s == ScrollPhaseMomentum)
     ]
   checks "URL encoding"
     [ ("plain https URL is unchanged", encodeUrl "https://hackage.haskell.org/package/text/docs/Data-Text.html#v:pack" == "https://hackage.haskell.org/package/text/docs/Data-Text.html#v:pack")
@@ -96,11 +104,19 @@ through ev = alloca $ \p -> do
 -- queue, emptied first. SDL's video subsystem must be running.
 queueChecks :: IO ()
 queueChecks = do
+  resetScrollClassifier
   _ <- pollEvents
   -- SDL_EVENT_SYSTEM_THEME_CHANGED; only the type field is set.
   theme <- through (0x108 :: Word32)
   buttons <- mapM pushButton cases
   moved <- through (SDL_MouseMotionEvent Events.SDL_EVENT_MOUSE_MOTION 0 0 0 1 0 30 40 1 1)
+  wheelWhole <- through (SDL_MouseWheelEvent Events.SDL_EVENT_MOUSE_WHEEL 0 1000000000 0 1 0 (-1) Mouse.SDL_MOUSEWHEEL_NORMAL 30 40 0 (-1))
+  wheelHoriz <- through (SDL_MouseWheelEvent Events.SDL_EVENT_MOUSE_WHEEL 0 1005000000 0 1 1 0 Mouse.SDL_MOUSEWHEEL_NORMAL 30 40 1 0)
+  wheelFrac <- through (SDL_MouseWheelEvent Events.SDL_EVENT_MOUSE_WHEEL 0 1010000000 0 1 0 (-0.25) Mouse.SDL_MOUSEWHEEL_NORMAL 30 40 0 0)
+  wheelCont <- through (SDL_MouseWheelEvent Events.SDL_EVENT_MOUSE_WHEEL 0 1050000000 0 1 0 (-1) Mouse.SDL_MOUSEWHEEL_NORMAL 30 40 0 (-1))
+  resetScrollClassifier
+  wheelAfterReset <- through (SDL_MouseWheelEvent Events.SDL_EVENT_MOUSE_WHEEL 0 1500000000 0 1 0 (-1) Mouse.SDL_MOUSEWHEEL_NORMAL 30 40 0 (-1))
+  resetScrollClassifier
   left <- through (SDL_WindowEvent Events.SDL_EVENT_WINDOW_MOUSE_LEAVE 0 0 0 0 0)
   targets <- through (SDL_RenderEvent Events.SDL_EVENT_RENDER_TARGETS_RESET 0 0 0)
   device <- through (SDL_RenderEvent Events.SDL_EVENT_RENDER_DEVICE_RESET 0 0 0)
@@ -110,6 +126,11 @@ queueChecks = do
     | ((name, isDown, _, want), evs) <- zip cases buttons
     ]
       ++ [ ("the mouse moves the pointer", case moved of [EvMouseMotion (V2 30 40) _] -> True; _ -> False)
+         , ("a whole vertical wheel event decodes as ScrollMouse", wheelWhole == [EvScroll (V2 0 1) ScrollMouse ScrollPhaseNone])
+         , ("a whole horizontal wheel event decodes as ScrollMouse", wheelHoriz == [EvScroll (V2 1 0) ScrollMouse ScrollPhaseNone])
+         , ("a fractional wheel event decodes as ScrollTrackpad", wheelFrac == [EvScroll (V2 0 0.25) ScrollTrackpad ScrollPhaseNone])
+         , ("a whole wheel event inside the continuation window stays ScrollTrackpad", wheelCont == [EvScroll (V2 0 1) ScrollTrackpad ScrollPhaseNone])
+         , ("a whole wheel event after resetting classifier decodes as ScrollMouse", wheelAfterReset == [EvScroll (V2 0 1) ScrollMouse ScrollPhaseNone])
          , ("the pointer leaves the window", left == [EvMouseLeave])
          , ("lost render targets repaint the whole window", targets == [EvWindowRedraw])
          , ("a render device reset is told from lost render targets", device == [EvRenderDeviceReset])

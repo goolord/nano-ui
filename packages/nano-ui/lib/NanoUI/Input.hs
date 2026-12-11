@@ -5,6 +5,9 @@
 module NanoUI.Input
   ( -- * Input
     Input (..)
+  , ScrollSource (..)
+  , ScrollPhase (..)
+  , applyScroll
   , Pressable (..)
   , emptyInput
   , clearEphemeral

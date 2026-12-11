@@ -4,7 +4,7 @@ import Control.Exception (bracket)
 import Control.Monad (filterM, forM_, void)
 import Data.Bits ((.|.))
 import Data.Foldable (toList)
-import Data.IORef (IORef)
+import Data.IORef (IORef, newIORef)
 import Data.List (nub)
 import Data.Text qualified as T
 import Data.Word (Word32)
@@ -18,7 +18,7 @@ import NanoUI
 import NanoUI.Themes (tomorrowNightMinDarkTheme)
 import NanoUI.Backend (cursorFallback)
 import NanoUI.Input
-  ( Input (..), Key (..), Modifiers (..), MouseButton (..), Pressable (..), buttonsToList
+  ( Input (..), Key (..), Modifiers (..), MouseButton (..), Pressable (..), ScrollSource (..), buttonsToList
   , emptyInput, noModifiers
   )
 import NanoUI.Internal.Layout.Arena (NodeType (..))
@@ -29,7 +29,7 @@ import NanoUI.Rgfw.Internal.Font.Cozette
   )
 import NanoUI.Rgfw.Internal.Gl
   (GlyphAtlas (..), atlasCell, bakeGlyphAtlas, glBufferStrides, glyphAtlasFor, toPhysRect, writeSpanQuads)
-import NanoUI.Rgfw.Internal.Session (applyRgfwEvent, decodeRgfwEvents, mapRgfwCursor)
+import NanoUI.Rgfw.Internal.Session (applyRgfwEvent, classifyRgfwScroll, decodeRgfwEvents, mapRgfwCursor)
 import NanoUI.Rgfw.Render (RgfwSurface (..), packColor, renderArena, withSurface)
 import NanoUI.Rgfw.Wake (testRgfwWake)
 import NanoUI.Rgfw.Window (testChildWindow, testGlWindow, testSessionWindow)
@@ -287,10 +287,21 @@ testRgfwPointer failed = do
       gone = applied [EventMouseMotion 30 40, EventOther R.rgfw_mouseLeave]
       redraws evs = inputWindowRedraw (applied evs)
       wheel = inputScroll . applied . map (uncurry EventMouseScroll)
+  scrollRef <- newIORef 0
+  tpEvs <- classifyRgfwScroll scrollRef (decodeRgfwEvents 1 [EventMouseScroll 0 (-0.25)])
+  contEvs <- classifyRgfwScroll scrollRef (decodeRgfwEvents 1 [EventMouseScroll 0 (-1)])
+  freshRef <- newIORef 0
+  mouseEvs <- classifyRgfwScroll freshRef (decodeRgfwEvents 1 [EventMouseScroll 0 (-1)])
+  let scrollSrc = inputScrollSource . foldl' applyRgfwEvent emptyInput
   checks failed "RGFW pointer: "
     [ -- RGFW's wheel is positive up and left, the input's down and right.
       ("a batch of wheel events accumulates", wheel [(0, 1), (0.5, 2)] == V2 (-0.5) (-3))
     , ("the wheel turned down and right scrolls down and right", wheel [(-1, -1)] == V2 1 1)
+    , ("zero-delta wheel events are ignored", null (decodeRgfwEvents 1 [EventMouseScroll 0 0]))
+    , ("whole wheel delta reports ScrollMouse", inputScrollSource (applied [EventMouseScroll 0 (-1)]) == ScrollMouse)
+    , ("fractional wheel delta reports ScrollTrackpad", inputScrollSource (applied [EventMouseScroll 0 (-0.25)]) == ScrollTrackpad)
+    , ("continuation window keeps whole delta as ScrollTrackpad", scrollSrc tpEvs == ScrollTrackpad && scrollSrc contEvs == ScrollTrackpad)
+    , ("fresh classifier keeps whole delta as ScrollMouse", scrollSrc mouseEvs == ScrollMouse)
     , ( "middle, misc 1 and misc 2 are middle, back and forward; misc 3 to 5 the next buttons"
       , concatMap pressedBy buttons == [MouseMiddle, MouseBack, MouseForward] ++ map MouseOther [6, 7, 8]
       )

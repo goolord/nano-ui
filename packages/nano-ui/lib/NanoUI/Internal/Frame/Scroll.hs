@@ -208,8 +208,8 @@ updateScrollWheel ctx inp = do
   -- A wheel over an open dropdown or the text-edit menu never gets here: the
   -- combo widget scrolls its own list, and the scroller under it stays put.
   when (wheelY /= 0 || wheelX /= 0) $ do
-    precise <- noteWheelPrecise ctx scroll
-    let behavior = if precise then ScrollInstant else ScrollSmooth
+    mode <- scrollSmoothMode <$> getScrollTuning ctx
+    let behavior = wheelScrollBehavior mode (inputScrollSource inp) (inputScrollPhase inp)
     mNode <- findScrollNodeUnderMouse ctx (inputWindowSize inp) (inputMousePos inp)
     forM_ mNode $ \idx -> do
       wid <- getWidgetId (ctxNodeArena ctx) idx
@@ -307,14 +307,16 @@ applyScrollWheelDelta ctx wid (V2 wheelX wheelY) behavior = do
     when (onAxes (V2 wheelX wheelY) /= V2 0 0) $ do
       step <- resolveScrollStep ctx wid
       cur <- onAxes <$> storedScrollOffsetIn ctx wid axes
-      -- Notches land on where the scroller is headed, not on where it is, so
-      -- a flick mid-glide adds to the throw instead of restarting it. Precise
-      -- trackpad deltas apply from the live offset so they stay 1:1 with fingers.
+      -- Smooth glides land on where the scroller is headed, not on where it
+      -- is, so rapid events mid-glide accumulate onto the target instead of
+      -- restarting. Instant events apply from the live offset and cancel any
+      -- active glide.
       target0 <- scrollTargetOffset ctx wid cur
+      gliding <- scrollGliding ctx wid
       let
         V2 baseX baseY = if behavior == ScrollInstant then cur else target0
         next = clampScrollOffset range (V2 (baseX + wheelX * step) (baseY + wheelY * step))
-      unless (next == target0 && next == cur) $
+      when (next /= cur || (behavior == ScrollInstant && gliding) || (behavior == ScrollSmooth && next /= target0)) $
         applyScrollTarget ctx wid axes next behavior
     pure range
 

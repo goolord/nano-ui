@@ -17,6 +17,12 @@ module NanoUI.Internal.Input
   , isCommandKey
   , shiftAtMost
   , Input (..)
+  , ScrollSource (..)
+  , ScrollPhase (..)
+  , applyScroll
+  , trackpadContinuationWindow
+  , isFractionalScroll
+  , classifyScrollSource
   , Pressable (..)
   , anyButtonPressed
   , anyButtonReleased
@@ -71,7 +77,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Primitive.SmallArray (SmallArray, copySmallArray, indexSmallArray, newSmallArray, runSmallArray, sizeofSmallArray, smallArrayFromList)
 import Data.Word (Word32)
-import NanoUI.Internal.Types (Size (..), V2 (..), clamp)
+import NanoUI.Internal.Types (Size (..), V2 (..), clamp, v2Add)
 import System.Info (os)
 
 -- | A key on the keyboard. A key that types a character is 'KeyChar' of the
@@ -207,6 +213,47 @@ data DropEvent = DropEvent
   }
   deriving (Eq, Show)
 
+-- | Which kind of device produced the frame's 'inputScroll' delta.
+--
+-- Backends set this from native platform scroll metadata where available
+-- (AppKit's @hasPreciseScrollingDeltas@ on macOS, Win32's
+-- @GetCurrentInputMessageSource@ and sub-notch @WM_MOUSEWHEEL@ deltas on
+-- Windows, and DOM @WheelEvent@ @deltaMode@ and pixel deltas on the web) and
+-- fall back to 'classifyScrollSource' elsewhere.
+data ScrollSource
+  = ScrollMouse
+  -- ^ Discrete wheel ticks from a notched mouse wheel (the default when
+  -- 'inputScroll' is zero).
+  | ScrollTrackpad
+  -- ^ Continuous, high-resolution scrolling from a trackpad, precision
+  -- touchpad, touch-surface mouse, or free-spinning high-resolution wheel.
+  deriving (Eq, Ord, Show, Enum, Bounded)
+
+-- | Platform gesture phase for 'inputScroll', when the host reports one.
+--
+-- Platforms that drive 1:1 finger tracking and native inertial momentum
+-- (such as macOS AppKit) report non-'ScrollPhaseNone' phases for trackpad
+-- gestures. Platforms that deliver raw scroll deltas without gesture phases
+-- report 'ScrollPhaseNone'.
+--
+-- Phases are attached only to non-zero scroll deltas: backends such as SDL
+-- drop zero-delta wheel events before queuing, so zero-delta 'ScrollPhaseBegan'
+-- or 'ScrollPhaseEnded' edges are not guaranteed, and multiple phased scroll
+-- events batched into one frame coalesce to the latest event's phase.
+data ScrollPhase
+  = ScrollPhaseNone
+  -- ^ No gesture phase reported (mouse wheels, Windows @WM_MOUSEWHEEL@, X11,
+  -- web, or idle frames).
+  | ScrollPhaseBegan
+  -- ^ A trackpad scroll gesture began.
+  | ScrollPhaseChanged
+  -- ^ Fingers are actively moving on the trackpad.
+  | ScrollPhaseEnded
+  -- ^ Fingers lifted or the platform cancelled the scroll gesture.
+  | ScrollPhaseMomentum
+  -- ^ Platform-driven inertial coast after fingers lifted.
+  deriving (Eq, Ord, Show, Enum, Bounded)
+
 -- | Input for one frame. Positions and window sizes are in logical pixels,
 -- scroll in wheel steps, delta time in seconds. Held buttons, held keys and
 -- the IME composition persist between frames. Presses, releases, text and
@@ -223,6 +270,11 @@ data Input = Input
   -- ^ 1 for a single press; 2 or 3 for a double or triple click (a quick
   -- press near the previous one, with the same button).
   , inputScroll :: {-# UNPACK #-} !V2
+  , inputScrollSource :: !ScrollSource
+  -- ^ Device kind that produced 'inputScroll' ('ScrollMouse' when idle).
+  , inputScrollPhase :: !ScrollPhase
+  -- ^ Platform gesture phase for 'inputScroll' ('ScrollPhaseNone' when idle
+  -- or unreported by the platform).
   , inputKeys :: SmallArray Key
   -- ^ Keys pressed this frame in event order, auto-repeats included. A frame
   -- batched by 'takeFrame' has at most one command key ('isCommandKey'),
@@ -310,6 +362,8 @@ emptyInput =
     , inputButtonsReleased = noButtons
     , inputMouseClicks = 1
     , inputScroll = V2 0 0
+    , inputScrollSource = ScrollMouse
+    , inputScrollPhase = ScrollPhaseNone
     , inputKeys = mempty
     , inputKeysNew = mempty
     , inputKeysReleased = mempty
@@ -464,12 +518,19 @@ takeFrame apply isEdge = go []
           next = apply inp e
 
 -- | Whether the event that turned @cur@ into @next@ must wait for the next
--- frame: it changed the modifiers after @cur@ took keys or text, or @cur@
--- ends in a command key and the event typed text or pressed a different
--- key. A plain key's text read with a modifier pressed after it would turn
--- it into a chord, as typing @x@ then holding Ctrl would cut.
+-- frame: it switched scroll device or gesture-phasing mid-batch, changed the
+-- modifiers after @cur@ took keys or text, or @cur@ ends in a command key and
+-- the event typed text or pressed a different key. A plain key's text read
+-- with a modifier pressed after it would turn it into a chord, as typing @x@
+-- then holding Ctrl would cut.
 commandEnds :: Input -> Input -> Bool
 commandEnds cur next
+  | inputScroll cur /= V2 0 0
+      && inputScroll next /= inputScroll cur
+      && ( inputScrollSource next /= inputScrollSource cur
+             || (inputScrollPhase next == ScrollPhaseNone) /= (inputScrollPhase cur == ScrollPhaseNone)
+         ) =
+      True
   | inputModifiers next /= mods = n > 0 || not (T.null (inputChars cur))
   | n == 0 || not (isCommandKey mods k) = False
   | otherwise =
@@ -653,6 +714,43 @@ applyMouseButton b True inp =
 applyMouseButton b False inp =
   inp {inputButtonsHeld = buttonsDelete b (inputButtonsHeld inp), inputButtonsReleased = buttonsInsert b (inputButtonsReleased inp)}
 
+-- | Accumulate a scroll event into the frame's input, recording its device
+-- source and platform gesture phase. A zero delta leaves the input unchanged.
+applyScroll :: V2 -> ScrollSource -> ScrollPhase -> Input -> Input
+applyScroll delta@(V2 dx dy) src phase inp
+  | dx == 0 && dy == 0 = inp
+  | otherwise =
+      inp
+        { inputScroll = v2Add (inputScroll inp) delta
+        , inputScrollSource = src
+        , inputScrollPhase = phase
+        }
+
+-- | Window (seconds) after a fractional scroll delta during which
+-- whole-number deltas are still classified as 'ScrollTrackpad', since a
+-- continuous trackpad stream occasionally lands on an exact integer.
+trackpadContinuationWindow :: Double
+trackpadContinuationWindow = 0.15
+
+-- | Whether a scroll delta has a fractional component on either axis.
+-- Notched mouse wheels emit whole steps; trackpads and precision touchpads
+-- emit sub-notch floats.
+isFractionalScroll :: V2 -> Bool
+isFractionalScroll (V2 x y) = not (isWhole x && isWhole y)
+  where
+    isWhole v = not (abs v < 1e6) || abs (v - fromIntegral (round v :: Int)) < 1e-3
+
+-- | Fallback scroll-source classifier for backends or platforms without
+-- native device metadata. Given a monotonic timestamp @now@ (seconds), the
+-- timestamp @prevAt@ of the previous trackpad scroll (@0@ if none), and a
+-- scroll @delta@, returns the inferred 'ScrollSource' and updated timestamp
+-- (resetting expired timestamps to @0@).
+classifyScrollSource :: Double -> Double -> V2 -> (ScrollSource, Double)
+classifyScrollSource now prevAt delta
+  | isFractionalScroll delta = (ScrollTrackpad, now)
+  | prevAt > 0 && now >= prevAt && now - prevAt < trackpadContinuationWindow = (ScrollTrackpad, prevAt)
+  | otherwise = (ScrollMouse, 0)
+
 -- | The pointer left the window: move it off every widget, as
 -- 'withoutPointer' does, so nothing stays hovered. While a button is held
 -- the pointer stays put: the drag goes on, and where no motion arrives from
@@ -697,6 +795,9 @@ inputInteracted a b =
     || inputButtonsReleased a /= inputButtonsReleased b
     || inputMouseClicks a /= inputMouseClicks b
     || inputScroll a /= inputScroll b
+    || ( inputScroll a /= V2 0 0
+           && (inputScrollSource a /= inputScrollSource b || inputScrollPhase a /= inputScrollPhase b)
+       )
     || inputKeys a /= inputKeys b
     || inputKeysNew a /= inputKeysNew b
     || inputKeysReleased a /= inputKeysReleased b
@@ -725,6 +826,8 @@ stripInteractionInput inp =
     , inputKeysReleased = mempty
     , inputChars = ""
     , inputScroll = V2 0 0
+    , inputScrollSource = ScrollMouse
+    , inputScrollPhase = ScrollPhaseNone
     , inputDrops = mempty
     }
 
@@ -739,6 +842,8 @@ withoutPointer inp =
     , inputButtonsPressed = noButtons
     , inputButtonsReleased = noButtons
     , inputScroll = V2 0 0
+    , inputScrollSource = ScrollMouse
+    , inputScrollPhase = ScrollPhaseNone
     }
 
 -- | Text an input method (IME) is composing but has not committed, such as

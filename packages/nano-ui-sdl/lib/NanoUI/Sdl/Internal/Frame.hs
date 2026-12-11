@@ -41,6 +41,9 @@ module NanoUI.Sdl.Internal.Frame
   , applyDecorations
   , refreshNativeFrame
   , applyMacosDefaults
+  , installScrollHook
+  , removeScrollHook
+  , takeScrollMeta
   , framedWindow
   , applyWindowShadow
   , nativeFrameOutset
@@ -49,15 +52,18 @@ module NanoUI.Sdl.Internal.Frame
 
 import Control.Monad (void, when)
 import Data.Bits (zeroBits, (.&.))
+import Data.Word (Word32, Word64)
+import Foreign.C.Types (CFloat (..), CInt (..))
+import Foreign.Marshal.Alloc (alloca)
 import Foreign.Ptr (Ptr)
+import Foreign.Storable (peek)
+import NanoUI.Backend (ScrollPhase (..), ScrollSource (..))
 import SDL3.Sys.Bindgen.Video (SDL_Window, SDL_WindowFlags)
 import SDL3.Sys.Video qualified as SDL
 
 #if defined(mingw32_HOST_OS)
 import Data.ByteString qualified as BS
 import Data.Int (Int32)
-import Data.Word (Word32)
-import Foreign.C.Types (CInt (..))
 import Foreign.Marshal.Array (withArray)
 import Foreign.Marshal.Utils (fromBool, with)
 import Foreign.Ptr (castPtr, nullPtr)
@@ -66,7 +72,6 @@ import SDL3.Sys.Bindgen.Runtime.PtrConst qualified as PtrConst
 import SDL3.Sys.Bindgen.Video (sDL_PROP_WINDOW_WIN32_HWND_POINTER)
 import SDL3.Sys.Properties (getPointerProperty)
 #elif defined(darwin_HOST_OS)
-import Foreign.C.Types (CInt (..))
 import Foreign.Marshal.Utils (fromBool)
 #endif
 
@@ -176,6 +181,51 @@ refreshNativeFrame :: Ptr SDL_Window -> IO ()
 -- where SDL's startup delegate does not run @registerUserDefaults@. No-op on
 -- other platforms.
 applyMacosDefaults :: IO ()
+
+-- | Install the native SDL scroll-metadata event watch (Windows and macOS).
+-- No-op on other platforms.
+installScrollHook :: IO ()
+installScrollHook = nanoUiInstallScrollHook
+
+-- | Remove the native SDL scroll-metadata event watch and clear any buffered
+-- metadata.
+removeScrollHook :: IO ()
+removeScrollHook = nanoUiRemoveScrollHook
+
+-- | Pop native scroll device and gesture-phase metadata captured for an
+-- @SDL_EVENT_MOUSE_WHEEL@ with the given SDL timestamp, window ID, and raw
+-- SDL wheel deltas @(x, y)@, or 'Nothing' if no native metadata matched.
+takeScrollMeta :: Word64 -> Word32 -> CFloat -> CFloat -> IO (Maybe (ScrollSource, ScrollPhase))
+takeScrollMeta ts winId rawX rawY =
+  alloca $ \pSrc ->
+    alloca $ \pPhase -> do
+      found <- nanoUiTakeScrollMeta ts winId rawX rawY pSrc pPhase
+      if found == 0
+        then pure Nothing
+        else do
+          srcCode <- peek pSrc
+          phaseCode <- peek pPhase
+          let phase = case phaseCode of
+                1 -> ScrollPhaseBegan
+                2 -> ScrollPhaseChanged
+                3 -> ScrollPhaseEnded
+                4 -> ScrollPhaseMomentum
+                _ -> ScrollPhaseNone
+          pure $ case srcCode of
+            1 -> Just (ScrollMouse, phase)
+            2 -> Just (ScrollTrackpad, phase)
+            _ -> Nothing
+
+-- | Safe, not unsafe: SDL acquires its event-watch lock while installing or
+-- removing watches, under which Haskell resize watches may run.
+foreign import ccall safe "nano_ui_install_scroll_hook"
+  nanoUiInstallScrollHook :: IO ()
+
+foreign import ccall safe "nano_ui_remove_scroll_hook"
+  nanoUiRemoveScrollHook :: IO ()
+
+foreign import ccall unsafe "nano_ui_take_scroll_meta"
+  nanoUiTakeScrollMeta :: Word64 -> Word32 -> CFloat -> CFloat -> Ptr CInt -> Ptr CInt -> IO CInt
 
 -- | Put the desktop's shadow under a window, or take it away again.
 applyWindowShadow :: Ptr SDL_Window -> Bool -> IO ()

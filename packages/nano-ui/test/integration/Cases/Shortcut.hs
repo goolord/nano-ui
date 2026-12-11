@@ -5,7 +5,7 @@ import Spec
 import Data.Either (isRight)
 import Data.Foldable (toList)
 import Data.Text qualified as T
-import NanoUI.Internal.Input (isHardQuitInput, takeFrame)
+import NanoUI.Internal.Input (isHardQuitInput, stripInteractionInput, takeFrame, withoutPointer)
 import NanoUI.Shortcut
 import System.Info (os)
 
@@ -286,6 +286,33 @@ runKeyReleaseTest ctx failed = do
       (chorded, _, rest') = split (clearEphemeral typed) rest
   assertEq failed ("x", [KeyChar 'x'], noModifiers, 2) (inputChars typed, toList (inputKeys typed), inputModifiers typed, length rest)
   assertEq failed ("", [KeyChar 's'], ctrlHeld, 0) (inputChars chorded, toList (inputKeys chorded), inputModifiers chorded, length rest')
+  let scrollBatch =
+        [ applyScroll (V2 0 1) ScrollMouse ScrollPhaseNone
+        , applyScroll (V2 0 0.25) ScrollTrackpad ScrollPhaseNone
+        , applyScroll (V2 0 0.25) ScrollTrackpad ScrollPhaseNone
+        , applyScroll (V2 0 0.25) ScrollTrackpad ScrollPhaseChanged
+        , applyScroll (V2 0 1) ScrollMouse ScrollPhaseNone
+        ]
+      (sc1, _, scRest1) = split inp0 scrollBatch
+      (sc2, _, scRest2) = split (clearEphemeral sc1) scRest1
+      (sc3, _, scRest3) = split (clearEphemeral sc2) scRest2
+      (sc4, _, scRest4) = split (clearEphemeral sc3) scRest3
+  assertEq failed (V2 0 1, ScrollMouse, ScrollPhaseNone, 4) (inputScroll sc1, inputScrollSource sc1, inputScrollPhase sc1, length scRest1)
+  assertEq failed (V2 0 0.5, ScrollTrackpad, ScrollPhaseNone, 2) (inputScroll sc2, inputScrollSource sc2, inputScrollPhase sc2, length scRest2)
+  assertEq failed (V2 0 0.25, ScrollTrackpad, ScrollPhaseChanged, 1) (inputScroll sc3, inputScrollSource sc3, inputScrollPhase sc3, length scRest3)
+  assertEq failed (V2 0 1, ScrollMouse, ScrollPhaseNone, 0) (inputScroll sc4, inputScrollSource sc4, inputScrollPhase sc4, length scRest4)
+  -- Zero-delta scroll is a no-op, cancelling deltas do not mark interaction,
+  -- and ephemeral/pointer clearing resets scroll metadata.
+  let zeroScroll = applyScroll (V2 0 0) ScrollTrackpad ScrollPhaseMomentum inp0
+      tpMom = applyScroll (V2 0 0.5) ScrollTrackpad ScrollPhaseMomentum inp0
+      cancelled = applyScroll (V2 0 (-0.5)) ScrollTrackpad ScrollPhaseMomentum tpMom
+      scrollMeta i = (inputScroll i, inputScrollSource i, inputScrollPhase i)
+  assertEq failed (V2 0 0, ScrollMouse, ScrollPhaseNone) (scrollMeta zeroScroll)
+  assertEq failed (V2 0 0) (inputScroll cancelled)
+  assert failed (not (inputInteracted inp0 cancelled))
+  assert failed (inputInteracted inp0 tpMom)
+  forM_ [clearEphemeral tpMom, stripInteractionInput tpMom, withoutPointer tpMom] $ \cleared ->
+    assertEq failed (V2 0 0, ScrollMouse, ScrollPhaseNone) (scrollMeta cleared)
 
 -- | Key queries match only keys not claimed by the focused widget: a text
 -- field claims Delete, while F2 reaches the view. The raw input still has both.

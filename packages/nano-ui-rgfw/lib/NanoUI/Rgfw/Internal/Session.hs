@@ -23,6 +23,7 @@ module NanoUI.Rgfw.Internal.Session
   -- (defined in "NanoUI.Rgfw.Internal.Input")
   , RgfwEvent
   , decodeRgfwEvents
+  , classifyRgfwScroll
   , applyRgfwEvent
   -- * Cursors
   , mapRgfwCursor
@@ -114,6 +115,7 @@ import NanoUI.Rgfw.Internal.Font.Cozette (getCozetteFont)
 import NanoUI.Rgfw.Internal.Input
   ( RgfwEvent
   , applyRgfwEvent
+  , classifyRgfwScroll
   , decodeRgfwEvents
   , isRgfwButtonEdge
   , isRgfwClose
@@ -257,7 +259,7 @@ runRgfwAppReduceCustomWith opts getThemeAndScale updateModel initialModel setup 
             pollMain = do
               kids <- openWindows windows
               if null kids
-                then pollRgfwEvents win evPtr (rwScale rw) (rwMonScale rw)
+                then pollRgfwEvents win evPtr (rwScale rw) (rwMonScale rw) (rwLastTrackpad rw)
                 else drainRgfwEvents evPtr rw [(rwWin (rcWindow c), (c, queue)) | (c, queue) <- kids]
             drv =
               SessionDriver
@@ -317,6 +319,9 @@ data RgfwWindow = RgfwWindow
   -- framebuffer holds that frame, so a frame at another size or scale has
   -- nothing to keep and paints in full.
   , rwCursor :: !(IORef UiCursorKind)
+  , rwLastTrackpad :: !(IORef Double)
+  -- ^ Monotonic timestamp (seconds) of the last fractional scroll delta,
+  -- for the trackpad continuation window ('classifyRgfwScroll').
   , rwDebug :: !RgfwDebugSampler
   }
 
@@ -379,6 +384,7 @@ setupRgfwWindow sh settings win = do
     <*> newIORef phys
     <*> newIORef (0, 0, 0)
     <*> newIORef UiCursorDefault
+    <*> newIORef 0
     <*> newRgfwDebugSampler
 
 -- | The opening input: the window's size, and the pointer off the window
@@ -595,7 +601,9 @@ drainRgfwEvents evPtr first kids = do
           go ((win, ev') : acc)
     decodeFor rw evs
       | null evs = pure []
-      | otherwise = (`decodeRgfwEvents` evs) <$> readIORef (rwScale rw)
+      | otherwise = do
+          scale <- readIORef (rwScale rw)
+          classifyRgfwScroll (rwLastTrackpad rw) (decodeRgfwEvents scale evs)
 
 -- | The window's state at a scale, from what RGFW tracks through its events,
 -- so reading it costs no round trip to the desktop.
