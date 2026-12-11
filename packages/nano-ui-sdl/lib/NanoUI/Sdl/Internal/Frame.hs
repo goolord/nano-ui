@@ -38,6 +38,7 @@ module NanoUI.Sdl.Internal.Frame
   , decorationsBorderless
   , installWin32ResizeHook
   , installWin32LiveResizeCb
+  , watchWindowResizes
   , windowInSizeMove
   , applyDecorations
   , refreshNativeFrame
@@ -51,14 +52,18 @@ module NanoUI.Sdl.Internal.Frame
   , hasFlag
   ) where
 
+import Control.Exception (onException)
 import Control.Monad (void, when)
 import Data.Bits (zeroBits, (.&.))
 import Data.Word (Word32, Word64)
 import Foreign.C.Types (CFloat (..), CInt (..))
 import Foreign.Marshal.Alloc (alloca)
-import Foreign.Ptr (Ptr)
+import Foreign.Ptr (Ptr, nullPtr)
 import Foreign.Storable (peek)
+import NanoUI (unlessM)
 import NanoUI.Backend (ScrollPhase (..), ScrollSource (..))
+import NanoUI.Sdl.Internal.D3D11 (d3d11IsOversized)
+import NanoUI.Sdl.Internal.Display (ResizeWatches, watchResizes)
 import SDL3.Sys.Bindgen.Video (SDL_Window, SDL_WindowFlags)
 import SDL3.Sys.Video qualified as SDL
 
@@ -71,7 +76,7 @@ import Data.IORef (readIORef, writeIORef)
 import Data.Maybe (isNothing)
 import Foreign.Marshal.Array (withArray)
 import Foreign.Marshal.Utils (fromBool, with)
-import Foreign.Ptr (FunPtr, castPtr, freeHaskellFunPtr, nullFunPtr, nullPtr)
+import Foreign.Ptr (FunPtr, castPtr, freeHaskellFunPtr, nullFunPtr)
 import NanoUI (whenM)
 import NanoUI.Runner (tryWithDrawingLock)
 import NanoUI.Sdl.Internal.Display (ResizeWatches (..), outPair)
@@ -80,9 +85,6 @@ import SDL3.Sys.Bindgen.Video (sDL_PROP_WINDOW_WIN32_HWND_POINTER)
 import SDL3.Sys.Properties (getPointerProperty)
 #elif defined(darwin_HOST_OS)
 import Foreign.Marshal.Utils (fromBool)
-import NanoUI.Sdl.Internal.Display (ResizeWatches)
-#else
-import NanoUI.Sdl.Internal.Display (ResizeWatches)
 #endif
 
 -- | How much of the desktop's own decoration a window keeps.
@@ -246,12 +248,30 @@ applyWindowShadow :: Ptr SDL_Window -> Bool -> IO ()
 installWin32ResizeHook :: Ptr SDL_Window -> IO ()
 
 -- | Register a vblank-paced live-resize callback invoked from Win32
--- @WM_PAINT@, on-demand @DwmFlush@ ticks, and @WM_EXITSIZEMOVE@ with the
--- current client pixel dimensions and whether the modal drag is still active.
--- Returns the cleanup action. Runs under the session's 'ResizeWatches' drawing
--- lock and captures exceptions for
+-- @WM_PAINT@, on-demand @DwmFlush@ ticks, and @WM_EXITSIZEMOVE@ with whether
+-- the modal drag is still active. Returns the cleanup action. Runs under the
+-- session's 'ResizeWatches' drawing lock and captures exceptions for
 -- 'NanoUI.Sdl.Internal.Display.rethrowResizeFailure'. No-op on other platforms.
-installWin32LiveResizeCb :: ResizeWatches -> Ptr SDL_Window -> (Int -> Int -> Bool -> IO ()) -> IO (IO ())
+installWin32LiveResizeCb :: ResizeWatches -> Ptr SDL_Window -> (Bool -> IO ()) -> IO (IO ())
+
+-- | Watch resizes on @win@, returning the cleanup action. On Windows Direct3D
+-- 11 + DirectComposition, modal border drags route through the vblank-paced
+-- @WM_PAINT@ / @DwmFlush@ handler while non-modal resizes (maximize, snap,
+-- programmatic resize) stay on SDL's watch. The callback's 'Bool' is 'True' on
+-- @WM_EXITSIZEMOVE@ when the swapchain grew into a live-drag bucket and needs
+-- one exact-size frame to compact back to client dimensions.
+watchWindowResizes :: ResizeWatches -> Ptr SDL_Window -> Ptr () -> (Bool -> IO ()) -> IO (IO ())
+watchWindowResizes rws win d3d onResize
+  | d3d == nullPtr = watchResizes rws win (onResize False)
+  | otherwise = do
+      unSdl <- watchResizes rws win (unlessM (windowInSizeMove win) (onResize False))
+      unWin32 <-
+        installWin32LiveResizeCb rws win (\inDrag -> do
+          compact <- if inDrag then pure False else (/= 0) <$> d3d11IsOversized d3d
+          onResize compact
+        )
+          `onException` unSdl
+      pure (unWin32 >> unSdl)
 
 -- | Whether Win32's modal border-drag loop (@WM_ENTERSIZEMOVE@ ..
 -- @WM_EXITSIZEMOVE@) is currently active for the window. Always 'False' on
@@ -269,10 +289,10 @@ installWin32ResizeHook win = withHwnd win () nanoUiInstallWin32ResizeHook
 
 installWin32LiveResizeCb rws win onResize =
   withHwnd win (pure ()) $ \hwnd -> do
-    fp <- mkLiveResizeCb $ \w h inDrag ->
+    fp <- mkLiveResizeCb $ \inDrag ->
       whenM (isNothing <$> readIORef (rwFailure rws)) $
         E.handle (\(e :: SomeException) -> writeIORef (rwFailure rws) (Just e)) $
-          void (tryWithDrawingLock (rwDrawing rws) (onResize (fromIntegral w) (fromIntegral h) (inDrag /= 0)))
+          void (tryWithDrawingLock (rwDrawing rws) (onResize (inDrag /= 0)))
     nanoUiSetWin32LiveResizeCb hwnd fp
     pure (nanoUiSetWin32LiveResizeCb hwnd nullFunPtr >> freeHaskellFunPtr fp)
 
@@ -319,10 +339,10 @@ foreign import ccall safe "nano_ui_install_win32_resize_hook"
   nanoUiInstallWin32ResizeHook :: Ptr () -> IO ()
 
 foreign import ccall "wrapper"
-  mkLiveResizeCb :: (CInt -> CInt -> CInt -> IO ()) -> IO (FunPtr (CInt -> CInt -> CInt -> IO ()))
+  mkLiveResizeCb :: (CInt -> IO ()) -> IO (FunPtr (CInt -> IO ()))
 
 foreign import ccall safe "nano_ui_set_win32_live_resize_cb"
-  nanoUiSetWin32LiveResizeCb :: Ptr () -> FunPtr (CInt -> CInt -> CInt -> IO ()) -> IO ()
+  nanoUiSetWin32LiveResizeCb :: Ptr () -> FunPtr (CInt -> IO ()) -> IO ()
 
 foreign import ccall unsafe "nano_ui_window_in_sizemove"
   nanoUiWindowInSizeMove :: Ptr () -> IO CInt

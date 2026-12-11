@@ -60,22 +60,15 @@ import System.Info (os)
 
 -- | Create a desktop SDL_Renderer-backed glyph atlas.
 newGlyphAtlas :: Ptr SDL_Renderer -> IO GlyphAtlas
-newGlyphAtlas ren = do
-  atlas <- textAtlasCreate ren
-  when (atlas == nullPtr) $ fail "nano_ui_text_atlas_create failed (glyph)"
-  Ttf.newGlyphAtlas
-    AtlasOps
-      { aoHandle = atlas
-      , aoDestroy = textAtlasDestroy atlas
-      , aoReset = textAtlasReset atlas
-      , aoInsertSurface = textAtlasInsertSurface atlas
-      }
+newGlyphAtlas ren = wrapGlyphAtlas "nano_ui_text_atlas_create" =<< textAtlasCreate ren
 
 -- | Create a desktop Direct3D 11-backed glyph atlas.
 newGlyphAtlasD3d11 :: Ptr () -> IO GlyphAtlas
-newGlyphAtlasD3d11 d3d = do
-  atlas <- textAtlasCreateD3d11 d3d
-  when (atlas == nullPtr) $ fail "nano_ui_text_atlas_create_d3d11 failed (glyph)"
+newGlyphAtlasD3d11 d3d = wrapGlyphAtlas "nano_ui_text_atlas_create_d3d11" =<< textAtlasCreateD3d11 d3d
+
+wrapGlyphAtlas :: String -> Ptr () -> IO GlyphAtlas
+wrapGlyphAtlas name atlas = do
+  when (atlas == nullPtr) $ fail (name ++ " failed (glyph)")
   Ttf.newGlyphAtlas
     AtlasOps
       { aoHandle = atlas

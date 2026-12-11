@@ -8,7 +8,7 @@
 typedef struct NanoUiD3D11 NanoUiD3D11;
 typedef struct NanoUiD3D11Tex NanoUiD3D11Tex;
 
-/* Blend mode constants for nano_ui_d3d11_set_blend. */
+/* Blend mode constants for nano_ui_d3d11_set_target. */
 #define NANO_D3D11_BLEND_NONE             0
 #define NANO_D3D11_BLEND_ALPHA            1
 #define NANO_D3D11_BLEND_PREMUL           2
@@ -50,13 +50,10 @@ void nano_ui_d3d11_swapchain_capacity(NanoUiD3D11 *d, int *out_w, int *out_h);
 /* Whether the allocated swapchain capacity exceeds the active viewport size. */
 int nano_ui_d3d11_is_oversized(NanoUiD3D11 *d);
 
-/* Resize the DirectComposition swapchain to exact (w, h) pixels if changed. */
-int nano_ui_d3d11_resize(NanoUiD3D11 *d, int w, int h);
-
 /* Resize the DirectComposition swapchain for (w, h) pixels. When bucketed != 0
  * (during active modal resize drags), grows capacity in coarse buckets and
  * avoids shrinking mid-drag so consecutive frames skip ResizeBuffers. */
-int nano_ui_d3d11_resize_live(NanoUiD3D11 *d, int w, int h, int bucketed);
+int nano_ui_d3d11_resize(NanoUiD3D11 *d, int w, int h, int bucketed);
 
 /* Texture management (RGBA8 UNORM; render_target != 0 adds RTV binding). */
 NanoUiD3D11Tex *nano_ui_d3d11_create_texture(NanoUiD3D11 *d, int w, int h, int render_target);
@@ -74,7 +71,6 @@ int nano_ui_d3d11_update_texture(
 /* Target, clear, clip, and blend state. target == NULL binds the swapchain. */
 int nano_ui_d3d11_set_target(NanoUiD3D11 *d, NanoUiD3D11Tex *target, int blend_mode);
 NanoUiD3D11Tex *nano_ui_d3d11_get_target(NanoUiD3D11 *d);
-void nano_ui_d3d11_set_blend(NanoUiD3D11 *d, int blend_mode);
 int nano_ui_d3d11_get_blend(NanoUiD3D11 *d);
 void nano_ui_d3d11_clear(NanoUiD3D11 *d, uint8_t r, uint8_t g, uint8_t b, uint8_t a);
 void nano_ui_d3d11_begin_pass(NanoUiD3D11 *d, float scale, int index_total);
@@ -153,9 +149,8 @@ int nano_ui_d3d11_copy_retain_to_swapchain(
     int premultiply,
     int bucketed);
 
-/* Present the DirectComposition swapchain. sync_interval is 0 or 1;
- * immediate != 0 presents with sync_interval 0 without waiting for vblank. */
-int nano_ui_d3d11_present(NanoUiD3D11 *d, int sync_interval, int immediate);
+/* Present the DirectComposition swapchain with sync_interval 0 or 1. */
+int nano_ui_d3d11_present(NanoUiD3D11 *d, int sync_interval);
 
 /* Read back a rectangle of RGBA32 pixels from target (or swapchain when NULL). */
 int nano_ui_d3d11_read_pixels(
@@ -169,6 +164,5 @@ int nano_ui_d3d11_read_pixels(
 
 /* Control runtime vsync override (used by tests such as fakeVsyncCheck). */
 void nano_ui_d3d11_set_vsync(NanoUiD3D11 *d, int vsync);
-int nano_ui_d3d11_get_vsync(NanoUiD3D11 *d);
 
 #endif

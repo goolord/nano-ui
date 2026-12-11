@@ -208,7 +208,7 @@ static const WCHAR *NANO_UI_IN_SIZEMOVE = L"NanoUIInSizeMove";
 static const WCHAR *NANO_UI_TOUCHPAD_CAPABLE = L"NanoUITouchpadCapable";
 static const WCHAR *NANO_UI_LIVE_RESIZE = L"NanoUILiveResize";
 
-typedef void (*nano_ui_live_resize_cb)(int w, int h, int in_drag);
+typedef void (*nano_ui_live_resize_cb)(int in_drag);
 typedef HRESULT (WINAPI *nano_dwm_flush_fn)(void);
 
 typedef struct {
@@ -221,7 +221,7 @@ typedef struct {
     volatile LONG size_dirty;
     volatile LONG vblank_posted;
     LONGLONG qpc_freq;
-    volatile LONGLONG vblank_ticks;
+    volatile LONG64 vblank_ticks;
     LONGLONG last_draw_qpc;
     int last_drawn_w;
     int last_drawn_h;
@@ -272,7 +272,7 @@ static DWORD WINAPI nui_vblank_pacer_thread(LPVOID param)
         if (FAILED(hr) || dt < one_ms) {
             Sleep(8);
         } else if (dt <= max_period) {
-            st->vblank_ticks = dt;
+            InterlockedExchange64(&st->vblank_ticks, dt);
         }
         if (InterlockedCompareExchange(&st->shutdown, 0, 0) != 0
             || InterlockedCompareExchange(&st->active, 0, 0) == 0) {
@@ -303,7 +303,7 @@ static void nui_invoke_live_resize(NuiLiveResizeState *st, int in_drag)
         return;
     }
     st->in_callback = 1;
-    st->cb(nw, nh, in_drag);
+    st->cb(in_drag);
     st->in_callback = 0;
     st->last_drawn_w = nw;
     st->last_drawn_h = nh;
@@ -324,16 +324,19 @@ static void nui_destroy_live_resize(HWND hwnd)
     if (st->wake_event) {
         SetEvent(st->wake_event);
     }
+    int joined = 1;
     if (st->thread) {
-        WaitForSingleObject(st->thread, 500);
+        joined = (WaitForSingleObject(st->thread, 2000) == WAIT_OBJECT_0);
         CloseHandle(st->thread);
         st->thread = NULL;
     }
-    if (st->wake_event) {
-        CloseHandle(st->wake_event);
-        st->wake_event = NULL;
+    if (joined) {
+        if (st->wake_event) {
+            CloseHandle(st->wake_event);
+            st->wake_event = NULL;
+        }
+        free(st);
     }
-    free(st);
 }
 
 typedef struct {
@@ -494,6 +497,7 @@ static LRESULT CALLBACK nano_ui_frame_proc(HWND hwnd, UINT msg, WPARAM wparam, L
         RemovePropW(hwnd, NANO_UI_IN_SIZEMOVE);
         LRESULT res = old ? CallWindowProcW(old, hwnd, msg, wparam, lparam)
                           : DefWindowProcW(hwnd, msg, wparam, lparam);
+        st = (NuiLiveResizeState *)GetPropW(hwnd, NANO_UI_LIVE_RESIZE);
         if (st && st->cb) {
             nui_invoke_live_resize(st, 0);
         }
@@ -519,7 +523,7 @@ static LRESULT CALLBACK nano_ui_frame_proc(HWND hwnd, UINT msg, WPARAM wparam, L
             if (InterlockedCompareExchange(&st->size_dirty, 0, 0) != 0) {
                 LARGE_INTEGER now;
                 QueryPerformanceCounter(&now);
-                LONGLONG half_vblank = st->vblank_ticks / 2;
+                LONGLONG half_vblank = InterlockedCompareExchange64(&st->vblank_ticks, 0, 0) / 2;
                 if (st->last_draw_qpc == 0 || (now.QuadPart - st->last_draw_qpc) >= half_vblank) {
                     InterlockedExchange(&st->size_dirty, 0);
                     nui_invoke_live_resize(st, 1);

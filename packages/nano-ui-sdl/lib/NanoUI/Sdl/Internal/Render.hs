@@ -38,13 +38,11 @@ import Foreign.Storable (pokeElemOff)
 import NanoUI (Color, Rect (..), colorA, colorB, colorG, colorR)
 import NanoUI.Backend
 import NanoUI.Sdl.Internal.D3D11
-  ( D3dTargetPool
-  , acquireD3dTarget
-  , bindD3dTarget
-  , d3d11BeginPass
+  ( d3d11BeginPass
   , d3d11BlitQuadPremul
   , d3d11Clear
   , d3d11CompositeEffect
+  , d3d11DestroyTexture
   , d3d11DrawPlain
   , d3d11DrawShader
   , d3d11EndPass
@@ -52,10 +50,6 @@ import NanoUI.Sdl.Internal.D3D11
   , d3d11GetTarget
   , d3d11SetClip
   , d3d11SetOrigin
-  , destroyD3dTargetPool
-  , lookupD3dTarget
-  , newD3dTargetPool
-  , releaseD3dTarget
   )
 import NanoUI.Sdl.Internal.Gpu
   ( GpuState
@@ -69,7 +63,9 @@ import NanoUI.Sdl.Internal.Gpu
 import NanoUI.Sdl.Internal.Image (ImageAtlas, lookupImage, lookupImageD3d11)
 import NanoUI.Sdl.Internal.TargetPool
   ( TargetPool
+  , acquireD3dTarget
   , acquireTarget
+  , bindD3dTarget
   , bindTarget
   , destroyTargetPool
   , lookupTarget
@@ -84,7 +80,8 @@ import SDL3.Sys.Bindgen.Runtime.PtrConst qualified as PtrConst
 import SDL3.Sys.Bindgen.Video (SDL_Window)
 import SDL3.Sys.Blendmode qualified as Blend
 import SDL3.Sys.Render
-  ( getRenderTarget
+  ( destroyTexture
+  , getRenderTarget
   , renderClearSafe
   , renderGeometry
   , setGPURenderState
@@ -138,7 +135,6 @@ data RenderBatch = RenderBatch
   , rbD3d :: {-# UNPACK #-} !(Ptr ())
   , rbGpu :: !GpuState
   , rbTargets :: !TargetPool
-  , rbD3dTargets :: !D3dTargetPool
   , rbState :: {-# UNPACK #-} !(MutablePrimArray RealWorld Word)
   }
 
@@ -157,10 +153,9 @@ newRenderBatch ren = do
         void $ setRenderTextureAddressMode ren RenderBind.SDL_TEXTURE_ADDRESS_CLAMP RenderBind.SDL_TEXTURE_ADDRESS_CLAMP
       gpu <- newGpuState ren
       targets <- newTargetPool
-      d3dTargets <- newD3dTargetPool
       st <- newPrimArray stateSlots
       setPrimArray st 0 stateSlots 0
-      pure (RenderBatch ren gl nullPtr gpu targets d3dTargets st)
+      pure (RenderBatch ren gl nullPtr gpu targets st)
 
 -- | Create a persistent render batch for the native Windows Direct3D 11 +
 -- DirectComposition renderer.
@@ -169,28 +164,28 @@ newRenderBatchD3d11 d3d = do
   when (d3d == nullPtr) $ fail "newRenderBatchD3d11: null D3D11 handle"
   gpu <- newGpuState nullPtr
   targets <- newTargetPool
-  d3dTargets <- newD3dTargetPool
   st <- newPrimArray stateSlots
   setPrimArray st 0 stateSlots 0
-  pure (RenderBatch nullPtr nullPtr d3d gpu targets d3dTargets st)
+  pure (RenderBatch nullPtr nullPtr d3d gpu targets st)
 
 -- | Free a render batch and its pooled targets, GPU shaders, and GL buffers.
 destroyRenderBatch :: RenderBatch -> IO ()
 destroyRenderBatch batch
   | rbD3d batch /= nullPtr = do
       flushRenderBatch batch
-      destroyD3dTargetPool (rbD3dTargets batch)
+      dropRenderBatchTargets batch
   | otherwise = do
       flushAndLeaveGl batch
-      destroyTargetPool (rbTargets batch)
+      dropRenderBatchTargets batch
       destroyGpuState (rbGpu batch)
       c_glDestroy (rbGl batch)
 
 -- | Release pooled Tier 2 offscreen render targets after a render device reset.
 dropRenderBatchTargets :: RenderBatch -> IO ()
-dropRenderBatchTargets batch = do
-  destroyTargetPool (rbTargets batch)
-  destroyD3dTargetPool (rbD3dTargets batch)
+dropRenderBatchTargets batch =
+  destroyTargetPool freeTex (rbTargets batch)
+  where
+    freeTex = if rbD3d batch /= nullPtr then d3d11DestroyTexture else destroyTexture . castPtr
 
 {-# INLINE flushAndLeaveGl #-}
 flushAndLeaveGl :: RenderBatch -> IO ()
@@ -360,28 +355,16 @@ emptyGlyphPages = smallArrayFromList (replicate glyphAtlasPages nullPtr)
 
 -- | Flush any dirty glyph atlas pages and snapshot their textures once before
 -- a draw pass begins so SDL_UpdateTexture never mutates OpenGL state mid-pass.
-resolveGlyphPages :: Ptr () -> IO (SmallArray (Ptr SDL_Texture))
-resolveGlyphPages glyphs
+{-# INLINE resolveGlyphPagesWith #-}
+resolveGlyphPagesWith :: (Ptr () -> Int -> IO (Ptr SDL_Texture)) -> Ptr () -> IO (SmallArray (Ptr SDL_Texture))
+resolveGlyphPagesWith pageTex glyphs
   | glyphs == nullPtr = pure emptyGlyphPages
   | otherwise = do
       arr <- newSmallArray glyphAtlasPages nullPtr
       let go !p
             | p >= glyphAtlasPages = unsafeFreezeSmallArray arr
             | otherwise = do
-                tex <- glyphPageTexture glyphs p
-                writeSmallArray arr p tex
-                go (p + 1)
-      go 0
-
-resolveGlyphPagesD3d11 :: Ptr () -> IO (SmallArray (Ptr SDL_Texture))
-resolveGlyphPagesD3d11 glyphs
-  | glyphs == nullPtr = pure emptyGlyphPages
-  | otherwise = do
-      arr <- newSmallArray glyphAtlasPages nullPtr
-      let go !p
-            | p >= glyphAtlasPages = unsafeFreezeSmallArray arr
-            | otherwise = do
-                tex <- castPtr <$> glyphPageD3dTexture glyphs p
+                tex <- pageTex glyphs p
                 writeSmallArray arr p tex
                 go (p + 1)
       go 0
@@ -417,8 +400,8 @@ renderDrawDataPass batch ren scale drawData images glyphs damage =
         else lookupImage images atlasTextureId
     !glyphPages <-
       if isD3d
-        then resolveGlyphPagesD3d11 glyphs
-        else resolveGlyphPages glyphs
+        then resolveGlyphPagesWith (\g p -> castPtr <$> glyphPageD3dTexture g p) glyphs
+        else resolveGlyphPagesWith glyphPageTexture glyphs
     writePrimArray st sHasClip 0
     writePrimArray st sPendingN 0
     if isD3d
@@ -538,16 +521,13 @@ renderEffectSpansPass batch ren scale vertCount vp ip imgTex glyphPages calls uB
                       else Nothing
           , edAcquireTarget =
               if isD3d
-                then acquireD3dTarget d3d (rbD3dTargets batch) (flushRenderBatch batch)
+                then acquireD3dTarget d3d (rbTargets batch) (flushRenderBatch batch)
                 else acquireTarget ren (rbTargets batch) (flushAndLeaveGl batch)
-          , edReleaseTarget =
-              if isD3d
-                then releaseD3dTarget (rbD3dTargets batch)
-                else releaseTarget (rbTargets batch)
+          , edReleaseTarget = releaseTarget (rbTargets batch)
           , edBindTarget = \slot clr ox oy ->
               if isD3d
                 then do
-                  ok <- bindD3dTarget d3d (rbD3dTargets batch) (flushRenderBatch batch) (resetBatchClip batch) slot rootD3dTarget rootD3dBlend clr
+                  ok <- bindD3dTarget d3d (rbTargets batch) (flushRenderBatch batch) (resetBatchClip batch) slot rootD3dTarget rootD3dBlend clr
                   if not ok
                     then pure False
                     else do
@@ -658,20 +638,21 @@ drawShaderCmd batch vp vertCount ip idxStart idxCount tex mDmg sc uniformBytes =
 compositeEffectPass :: RenderBatch -> ShaderCall -> ByteArray -> EffectPassDraw -> IO ()
 compositeEffectPass batch sc uniformBytes pd = do
   flushRenderBatch batch
-  let !d3d = rbD3d batch
-  if d3d /= nullPtr
-    then do
-      mSrc <- lookupD3dTarget (rbD3dTargets batch) (epdSrcSlot pd)
-      case mSrc of
-        Nothing -> pure ()
-        Just srcTex ->
-          withEffectUniforms sc uniformBytes pd $ \uPtr uLen -> do
-            done <- case spHlsl (scProgram sc) of
+  mSrc <- lookupTarget (rbTargets batch) (epdSrcSlot pd)
+  case mSrc of
+    Nothing -> pure ()
+    Just rawSrc ->
+      withEffectUniforms sc uniformBytes pd $ \uPtr uLen -> do
+        let !d3d = rbD3d batch
+            prog = scProgram sc
+        if d3d /= nullPtr
+          then do
+            done <- case spHlsl prog of
               Just hlslText ->
                 BSU.unsafeUseAsCStringLen (TE.encodeUtf8 hlslText) $ \(hlslPtr, hlslLen) ->
                   (/= 0)
                     <$> d3d11CompositeEffect
-                      d3d srcTex
+                      d3d rawSrc
                       (realToFrac (epdDstX pd)) (realToFrac (epdDstY pd))
                       (realToFrac (epdDstW pd)) (realToFrac (epdDstH pd))
                       (realToFrac (epdU0 pd)) (realToFrac (epdV0 pd))
@@ -681,19 +662,14 @@ compositeEffectPass batch sc uniformBytes pd = do
               Nothing -> pure False
             unless done $
               d3d11BlitQuadPremul
-                d3d srcTex
+                d3d rawSrc
                 (realToFrac (epdDstX pd)) (realToFrac (epdDstY pd))
                 (realToFrac (epdDstW pd)) (realToFrac (epdDstH pd))
                 (realToFrac (epdU0 pd)) (realToFrac (epdV0 pd))
                 (realToFrac (epdU1 pd)) (realToFrac (epdV1 pd))
-    else do
-      mSrc <- lookupTarget (rbTargets batch) (epdSrcSlot pd)
-      case mSrc of
-        Nothing -> pure ()
-        Just srcTex ->
-          withEffectUniforms sc uniformBytes pd $ \uPtr uLen -> do
+          else do
             let ren = rbRenderer batch
-                prog = scProgram sc
+                srcTex = castPtr rawSrc
             done <-
               if gpuHasDevice (rbGpu batch)
                 then do

@@ -12,16 +12,17 @@ module NanoUI.Sdl.Internal.Children
   ) where
 
 import Control.Monad (forM_, unless, void, when)
-import Data.IORef (writeIORef)
+import Data.IORef (readIORef, writeIORef)
 import Data.Word (Word32)
 import NanoUI (whenM)
-import NanoUI.Backend (Context, Input)
+import NanoUI.Backend (Context, Input, markDirty)
 import NanoUI.Runner (LoopWindows (..), tryWithDrawingLock)
 import NanoUI.Runner.Windows (WindowOps (..), Windows, afterMainPass, hasWindows, loopWindows, newWindows, openWindows)
 import NanoUI.Sdl.Internal.Cursor (syncPointerCursor)
-import NanoUI.Sdl.Internal.Display (ResizeWatches (..), pointerInWindow, watchResizes)
+import NanoUI.Sdl.Internal.Display (ResizeWatches (..), pointerInWindow)
+import NanoUI.Sdl.Internal.Frame (watchWindowResizes, windowInSizeMove)
 import NanoUI.Sdl.Internal.Input
-import NanoUI.Sdl.Internal.Runner (resetRenderTextures, sdlDrawFrame)
+import NanoUI.Sdl.Internal.Runner (resetRenderTextures, sdlDrawFrameSettling)
 import NanoUI.Sdl.Internal.Window (SdlEnv (..), SdlOptions, openChildWindow, refreshDisplayRate, sdlPacingMs, syncDisplay, windowZoom)
 import SDL3.Sys.Bindgen.Stdinc (Uint32 (..))
 import SDL3.Sys.Bindgen.Video (SDL_WindowID (..))
@@ -60,12 +61,18 @@ newSdlWindows opts first watches = (\wid ws -> SdlWindows first wid ws watches) 
         , woIsButtonEdge = isButtonEdge
         , woIsClose = (== EvCloseRequested)
         , woSync = \c ctx inp -> syncDisplay ctx (scEnv c) inp
-        , woDraw = \c ctx view inp force -> sdlDrawFrame ctx view (scEnv c) inp force
+        , woDraw = \c ctx view inp force -> do
+            inDrag <- windowInSizeMove (sdlWindow (scEnv c))
+            sdlDrawFrameSettling ctx view (scEnv c) inp force inDrag
         , woCursor = \c ctx inp -> syncCursorIn (scEnv c) ctx inp
         , woPacingMs = sdlPacingMs . scEnv
           -- A further window has vsync off, so its watch frames need no
           -- vsync pause.
-        , woWatchResize = watchResizes watches . sdlWindow . scEnv
+        , woWatchResize = \c drawResize ->
+            let env = scEnv c
+             in watchWindowResizes watches (sdlWindow env) (sdlD3d11 env) $ \compact -> do
+                  when compact $ markDirty =<< readIORef (sdlCachedCtx env)
+                  drawResize
         }
 
 -- | 'afterMainPass' under the drawing lock: a further window's frame drawn

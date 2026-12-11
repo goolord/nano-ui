@@ -40,9 +40,8 @@ import SDL3.Sys.Surface (convertPixels, createSurfaceFrom, destroySurface, saveB
 -- 'NanoUI.requestScreenshot', which reads it at that point.
 saveScreenshot :: SdlEnv -> FilePath -> IO Bool
 saveScreenshot env path
-  | sdlD3d11 env /= nullPtr = do
-      mPx <- captureFrameD3d11 env . retainD3d =<< readIORef (sdlRetain env)
-      case mPx of
+  | sdlD3d11 env /= nullPtr =
+      (captureFrame env =<< retainTarget env) >>= \case
         Nothing -> pure False
         Just px ->
           BSU.unsafeUseAsCString (rgbaBytes px) $ \p ->
@@ -55,11 +54,9 @@ saveScreenshot env path
                   (fromIntegral (rgbaWidth px * 4))
               )
               False
-              $ \surface ->
-                sdlPathEncoding >>= \enc -> GHC.withCString enc path (saveBMP surface . PtrConst.unsafeFromPtr)
+              (saveSurfaceBmp path)
   | otherwise =
-      withSurface (readFrame env . retainTexture =<< readIORef (sdlRetain env)) False $ \surface ->
-        sdlPathEncoding >>= \enc -> GHC.withCString enc path (saveBMP surface . PtrConst.unsafeFromPtr)
+      withSurface (readFrame env =<< retainTarget env) False (saveSurfaceBmp path)
 
 -- | The last presented frame, as 'NanoUI.requestScreenshot' returns it:
 -- window pixels (the backbuffer's size, about the logical size times the
@@ -73,9 +70,16 @@ saveScreenshot env path
 captureScreenshot :: SdlEnv -> IO (Maybe Screenshot)
 captureScreenshot env = do
   scale <- readIORef (sdlScaleRef env)
-  if sdlD3d11 env /= nullPtr
-    then fmap (`Screenshot` scale) <$> (captureFrameD3d11 env . retainD3d =<< readIORef (sdlRetain env))
-    else fmap (`Screenshot` scale) <$> (captureFrame env . retainTexture =<< readIORef (sdlRetain env))
+  fmap (`Screenshot` scale) <$> (captureFrame env =<< retainTarget env)
+
+retainTarget :: SdlEnv -> IO (Ptr SDL_Texture)
+retainTarget env = do
+  r <- readIORef (sdlRetain env)
+  pure $ if sdlD3d11 env /= nullPtr then castPtr (retainD3d r) else retainTexture r
+
+saveSurfaceBmp :: FilePath -> Ptr SDL_Surface -> IO Bool
+saveSurfaceBmp path surface =
+  sdlPathEncoding >>= \enc -> GHC.withCString enc path (saveBMP surface . PtrConst.unsafeFromPtr)
 
 -- | The frame's pixels from the retained texture, or from the window
 -- backbuffer when the target is null (valid only before presenting).

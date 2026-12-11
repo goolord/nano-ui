@@ -2,9 +2,7 @@
 module NanoUI.Sdl.Internal.Runner
   ( sdlDrawFrame
   , sdlDrawFrameSettling
-  , sdlDrawFrameSized
   , drawFrameWith
-  , drawFrameWithSized
   , askSdlDebug
   , sdlDebugSnapshot
   , setSdlUiFont
@@ -32,7 +30,7 @@ import NanoUI.Sdl.Internal.D3D11
   , d3d11DestroyTexture
   , d3d11OutputSize
   , d3d11Present
-  , d3d11ResizeLive
+  , d3d11Resize
   , d3d11SetTarget
   , d3dBlendAlpha
   , d3dBlendTransparentDraw
@@ -84,13 +82,7 @@ sdlDrawFrame ctx ui env inp forceFull = sdlDrawFrameSettling ctx ui env inp forc
 -- never flash an unsettled width).
 sdlDrawFrameSettling :: Context -> NanoUI () -> SdlEnv -> Input -> Bool -> Bool -> IO Bool
 sdlDrawFrameSettling ctx ui env inp forceFull settleDirty =
-  sdlDrawFrameSized ctx ui env inp Nothing forceFull settleDirty
-
--- | Like 'sdlDrawFrameSettling', with an optional explicit output size in
--- pixels (used by Windows vblank-paced live-resize frames).
-sdlDrawFrameSized :: Context -> NanoUI () -> SdlEnv -> Input -> Maybe (Int, Int) -> Bool -> Bool -> IO Bool
-sdlDrawFrameSized ctx ui env inp mOutputSize forceFull settleDirty =
-  drawFrameWithSized ctx env inp mOutputSize forceFull settleDirty (\i -> (\(_, drawData, dirty) -> (drawData, dirty)) <$> runFrame ctx i ui)
+  drawFrameWith ctx env inp forceFull settleDirty (\i -> (\(_, drawData, dirty) -> (drawData, dirty)) <$> runFrame ctx i ui)
 
 -- | Draw and present a frame whose UI pass is the given action, which answers
 -- the draw data and whether the context needs another frame. Both
@@ -100,13 +92,7 @@ sdlDrawFrameSized ctx ui env inp mOutputSize forceFull settleDirty =
 -- without exhausting the glyph atlas, one settle pass runs before rasterising
 -- so widgets that read the previous frame's layout do not jitter a frame behind.
 drawFrameWith :: Context -> SdlEnv -> Input -> Bool -> Bool -> (Input -> IO (DrawData, Bool)) -> IO Bool
-drawFrameWith ctx env inp forceFull settleDirty =
-  drawFrameWithSized ctx env inp Nothing forceFull settleDirty
-
--- | Like 'drawFrameWith', with an optional explicit output size override in
--- pixels for live-resize frames.
-drawFrameWithSized :: Context -> SdlEnv -> Input -> Maybe (Int, Int) -> Bool -> Bool -> (Input -> IO (DrawData, Bool)) -> IO Bool
-drawFrameWithSized ctx env inp mOutputSize forceFull settleDirty evaluateUi = do
+drawFrameWith ctx env inp forceFull settleDirty evaluateUi = do
   let syncImages =
         if isD3d
           then SdlImage.syncImageAtlasD3d11 d3d (sdlImages env) ctx
@@ -122,11 +108,10 @@ drawFrameWithSized ctx env inp mOutputSize forceFull settleDirty evaluateUi = do
   -- a pixel off it at a fractional scale, where each axis rounds apart, and
   -- the copy to the window would stretch it. A NANO_FORCE_SCALE frame is
   -- drawn at a scale the window does not have, and the copy fits it.
-  (outputOk, ow, oh) <- case mOutputSize of
-    Just (ew, eh) -> pure (ew > 0 && eh > 0, fromIntegral ew, fromIntegral eh)
-    Nothing
-      | isD3d -> (\((), w, h) -> (w > 0 && h > 0, w, h)) <$> outPair (d3d11OutputSize d3d)
-      | otherwise -> outPair (getRenderOutputSize ren)
+  (outputOk, ow, oh) <-
+    if isD3d
+      then (\((), w, h) -> (w > 0 && h > 0, w, h)) <$> outPair (d3d11OutputSize d3d)
+      else outPair (getRenderOutputSize ren)
   let Size lw lh = inputWindowSize inp
       fromOutput = outputOk && ow > 0 && oh > 0 && isNothing (sdlForcedScale env)
       pw = if fromOutput then fromIntegral ow else max 1 (round (lw * scale))
@@ -163,10 +148,7 @@ drawFrameWithSized ctx env inp mOutputSize forceFull settleDirty evaluateUi = do
             when (retainW r /= 0 || retainH r /= 0) $
               writeIORef (sdlRetain env) r {retainW = 0, retainH = 0}
         pure (nullPtr, False)
-      else
-        if isD3d
-          then ensureRetainD3d env d3d pw ph scale
-          else ensureRetain env pw ph scale
+      else ensureRetain env pw ph scale
   let presentFull = forceFull || retainNew || direct || inputWindowRedraw inp
   -- Chrome regions a view handed over lapse with the first frame whose view
   -- does not hand them over again: a title bar no longer drawn must not
@@ -262,26 +244,20 @@ presentDamagedFrameD3d11 ctx env d3d d3dTex direct pw ph dstW dstH scale damage 
       transparent = isJust (sdlTransparent env)
   inDrag <- windowInSizeMove (sdlWindow env)
   let bucketed = fromBool inDrag
-      immediate = fromBool (inDrag || inResizePass)
       syncInterval = if sdlVsync env && not inDrag && not inResizePass then 1 else 0
-  if direct
-    then do
-      okResize <- (/= 0) <$> d3d11ResizeLive d3d (fromIntegral pw) (fromIntegral ph) bucketed
-      okTarget <- if okResize then (/= 0) <$> d3d11SetTarget d3d nullPtr d3dBlendAlpha else pure False
-      when okTarget $ do
-        renderDrawDataPass (sdlBatch env) nullPtr scale drawData (sdlImages env) glyphs damage
-        t2 <- getMonotonicTime
-        answerScreenshotsAfter ctx (captureFrame env nullPtr) (void (d3d11Present d3d syncInterval immediate))
-        t3 <- getMonotonicTime
-        notePresent env t3
-        noteDebugFrame (sdlDebug env) t0 t1 t2 t3 drawData
-        writeIORef (sdlLastPresented env) True
-    else do
-      let blend = if transparent then d3dBlendTransparentDraw else d3dBlendAlpha
-      okTarget <- (/= 0) <$> d3d11SetTarget d3d d3dTex blend
-      when okTarget $ do
-        renderDrawDataPass (sdlBatch env) nullPtr scale drawData (sdlImages env) glyphs damage
-        t2 <- getMonotonicTime
+  okTarget <-
+    if direct
+      then do
+        okResize <- (/= 0) <$> d3d11Resize d3d (fromIntegral pw) (fromIntegral ph) bucketed
+        if okResize then (/= 0) <$> d3d11SetTarget d3d nullPtr d3dBlendAlpha else pure False
+      else
+        (/= 0) <$> d3d11SetTarget d3d d3dTex (if transparent then d3dBlendTransparentDraw else d3dBlendAlpha)
+  when okTarget $ do
+    renderDrawDataPass (sdlBatch env) nullPtr scale drawData (sdlImages env) glyphs damage
+    t2 <- getMonotonicTime
+    if direct
+      then answerScreenshotsAfter ctx (captureFrame env nullPtr) (void (d3d11Present d3d syncInterval))
+      else do
         r <- readIORef (sdlRetain env)
         okCopy <-
           (/= 0)
@@ -295,12 +271,12 @@ presentDamagedFrameD3d11 ctx env d3d d3dTex direct pw ph dstW dstH scale damage 
               (fromBool (isJust (sdlForcedScale env)))
               (fromBool transparent)
               bucketed
-        when okCopy $ void (d3d11Present d3d syncInterval immediate)
-        t3 <- getMonotonicTime
-        notePresent env t3
-        noteDebugFrame (sdlDebug env) t0 t1 t2 t3 drawData
-        writeIORef (sdlLastPresented env) True
-        answerScreenshots ctx (captureFrame env (castPtr d3dTex))
+        when okCopy $ void (d3d11Present d3d syncInterval)
+    t3 <- getMonotonicTime
+    notePresent env t3
+    noteDebugFrame (sdlDebug env) t0 t1 t2 t3 drawData
+    writeIORef (sdlLastPresented env) True
+    unless direct $ answerScreenshots ctx (captureFrame env (castPtr d3dTex))
 
 -- | Rasterise @drawData@ over @damage@, copy the retained texture (if used),
 -- present the backbuffer, record frame timing, and answer pending screenshots.
@@ -399,7 +375,9 @@ ensureRetain :: SdlEnv -> Int -> Int -> Float -> IO (Ptr SDL_Texture, Bool)
 ensureRetain env w h scale = do
   r <- readIORef (sdlRetain env)
   inDrag <- windowInSizeMove (sdlWindow env)
-  let tex = retainTexture r
+  let d3d = sdlD3d11 env
+      isD3d = d3d /= nullPtr
+      tex = if isD3d then castPtr (retainD3d r) else retainTexture r
       fits = w <= retainCapW r && h <= retainCapH r
       -- Give memory back once the window is well inside the texture, but never
       -- mid-drag (which would allocate a fresh GPU render target during live
@@ -415,35 +393,20 @@ ensureRetain env w h scale = do
       let cw = roundUp w
           ch = roundUp h
       -- Allocate before replacing: failure leaves the owned texture valid.
-      tex' <- createTexture (sdlRenderer env) Pixels.SDL_PIXELFORMAT_RGBA32 Render.SDL_TEXTUREACCESS_TARGET (fromIntegral cw) (fromIntegral ch)
-      when (tex' == nullPtr) $ sdlFail "SDL_CreateTexture(retain) failed"
-      void $ setTextureBlendMode tex' (maybe (fromIntegral sDL_BLENDMODE_NONE) snd (sdlTransparent env))
-      writeIORef (sdlRetain env) (Retain tex' nullPtr cw ch w h scale)
-      unless (tex == nullPtr) $ destroyTexture tex
-      pure (tex', True)
-  where
-    roundUp n = max retainBlock (((n + retainBlock - 1) `div` retainBlock) * retainBlock)
-
-ensureRetainD3d :: SdlEnv -> Ptr () -> Int -> Int -> Float -> IO (Ptr SDL_Texture, Bool)
-ensureRetainD3d env d3d w h scale = do
-  r <- readIORef (sdlRetain env)
-  inDrag <- windowInSizeMove (sdlWindow env)
-  let tex = retainD3d r
-      fits = w <= retainCapW r && h <= retainCapH r
-      roomy = not inDrag && (retainCapW r - w > 2 * retainBlock || retainCapH r - h > 2 * retainBlock)
-      stale = w /= retainW r || h /= retainH r || scaleMoved (retainScale r) scale
-  if tex /= nullPtr && fits && not roomy
-    then do
-      when stale $ writeIORef (sdlRetain env) r {retainW = w, retainH = h, retainScale = scale}
-      pure (castPtr tex, stale)
-    else mask_ $ do
-      let cw = roundUp w
-          ch = roundUp h
-      tex' <- d3d11CreateTexture d3d (fromIntegral cw) (fromIntegral ch) 1
-      when (tex' == nullPtr) $ fail "nano_ui_d3d11_create_texture(retain) failed"
-      writeIORef (sdlRetain env) (Retain nullPtr tex' cw ch w h scale)
-      unless (tex == nullPtr) $ d3d11DestroyTexture tex
-      pure (castPtr tex', True)
+      if isD3d
+        then do
+          tex' <- d3d11CreateTexture d3d (fromIntegral cw) (fromIntegral ch) 1
+          when (tex' == nullPtr) $ fail "nano_ui_d3d11_create_texture(retain) failed"
+          writeIORef (sdlRetain env) (Retain nullPtr tex' cw ch w h scale)
+          unless (tex == nullPtr) $ d3d11DestroyTexture (castPtr tex)
+          pure (castPtr tex', True)
+        else do
+          tex' <- createTexture (sdlRenderer env) Pixels.SDL_PIXELFORMAT_RGBA32 Render.SDL_TEXTUREACCESS_TARGET (fromIntegral cw) (fromIntegral ch)
+          when (tex' == nullPtr) $ sdlFail "SDL_CreateTexture(retain) failed"
+          void $ setTextureBlendMode tex' (maybe (fromIntegral sDL_BLENDMODE_NONE) snd (sdlTransparent env))
+          writeIORef (sdlRetain env) (Retain tex' nullPtr cw ch w h scale)
+          unless (tex == nullPtr) $ destroyTexture tex
+          pure (tex', True)
   where
     roundUp n = max retainBlock (((n + retainBlock - 1) `div` retainBlock) * retainBlock)
 

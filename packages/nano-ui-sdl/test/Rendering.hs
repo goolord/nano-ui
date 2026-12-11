@@ -83,7 +83,7 @@ foreign import ccall unsafe "nano_ui_text_atlas_insert_surface"
 foreign import ccall unsafe "nano_ui_d3d11_read_pixels"
   readPixelsD3d11 :: Ptr () -> Ptr () -> CInt -> CInt -> CInt -> CInt -> Ptr Word8 -> IO CInt
 foreign import ccall safe "nano_ui_d3d11_present"
-  presentD3d11 :: Ptr () -> CInt -> CInt -> IO CInt
+  presentD3d11 :: Ptr () -> CInt -> IO CInt
 
 newAtlasFor :: SdlEnv -> IO (Ptr ())
 newAtlasFor env
@@ -546,7 +546,7 @@ main = do
             else newRenderBatch (sdlRenderer env)
         presentBench =
           if sdlD3d11 env /= nullPtr
-            then void (presentD3d11 (sdlD3d11 env) 0 0)
+            then void (presentD3d11 (sdlD3d11 env) 0)
             else void (renderPresentSafe (sdlRenderer env))
      in bracket makeBatch destroyRenderBatch $ \batch -> do
       let drawScaled scale glyphs dd dmg =

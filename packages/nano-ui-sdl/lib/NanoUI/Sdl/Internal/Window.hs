@@ -31,7 +31,6 @@ module NanoUI.Sdl.Internal.Window
   , askSdlEnv
   , withSdlEnv
   , syncDisplay
-  , syncDisplaySized
   , windowZoom
   , saveScreenshot
   , captureScreenshot
@@ -276,12 +275,7 @@ windowZoom env = resolveZoom (sdlWindow env) =<< readIORef (sdlUiScaleRef env)
 -- Call on the display thread before drawing, then use both returned values;
 -- font changes may replace the context's metrics and invalidate cached layout.
 syncDisplay :: Context -> SdlEnv -> Input -> IO (Context, Input)
-syncDisplay ctx env inp = syncDisplaySized ctx env inp Nothing
-
--- | Like 'syncDisplay', with an optional explicit client size override in
--- window coordinates (used by Windows vblank-paced live-resize frames).
-syncDisplaySized :: Context -> SdlEnv -> Input -> Maybe (Int, Int) -> IO (Context, Input)
-syncDisplaySized ctx env inp mSize = do
+syncDisplay ctx env inp = do
   density <- maybe (queryWindowPixelDensity (sdlWindow env)) pure (sdlForcedScale env)
   zoom <- windowZoom env
   let scale = density * zoom
@@ -327,10 +321,7 @@ syncDisplaySized ctx env inp mSize = do
   refreshNativeFrame (sdlWindow env)
   setSystemAppearance ctx =<< querySystemAppearance
   reportWindowState ctx =<< queryWindowState (sdlWindow env) scale
-  queried <-
-    case mSize of
-      Just (sw, sh) -> pure (Size (fromIntegral sw) (fromIntegral sh))
-      Nothing -> queryWindowLogicalSize (sdlWindow env)
+  queried <- queryWindowLogicalSize (sdlWindow env)
   let winSize = case (queried, inputWindowSize inp) of
         (Size 0 0, Size 0 0) -> wsSize defaultWindowSettings
         (Size 0 0, s) -> s
@@ -621,7 +612,7 @@ startSdlWindow opts flags ctx fontSource monoSource first = do
   sdlTransparent <-
     liftIO $
       if wsTransparent settings
-        then Just <$> (if isD3d11 then d3d11TransparentBlends else transparentBlends sdlRenderer)
+        then Just <$> transparentBlends sdlRenderer
         else pure Nothing
   liftIO $ unless isD3d11 $ unlessM (setRenderScale sdlRenderer 1 1) (sdlFail "SDL_SetRenderScale failed")
   -- Text input runs only while a widget takes text ('syncTextInput'); this
@@ -721,7 +712,6 @@ transparentBlends ren = do
         [] -> pure Nothing
         mode : rest -> setRenderDrawBlendMode ren mode >>= \ok -> if ok then pure (Just mode) else firstSupported rest
   keepLarger <- straightColour Blend.SDL_BLENDFACTOR_ONE Blend.SDL_BLENDFACTOR_ONE Blend.SDL_BLENDOPERATION_MAXIMUM
-  selfWeighted <- straightColour Blend.SDL_BLENDFACTOR_SRC_ALPHA Blend.SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA Blend.SDL_BLENDOPERATION_ADD
   present <-
     composeCustomBlendMode
       Blend.SDL_BLENDFACTOR_SRC_ALPHA
@@ -730,30 +720,11 @@ transparentBlends ren = do
       Blend.SDL_BLENDFACTOR_ONE
       Blend.SDL_BLENDFACTOR_ZERO
       Blend.SDL_BLENDOPERATION_ADD
-  maybe (Blend.SDL_BLENDMODE_BLEND, Blend.SDL_BLENDMODE_NONE) (,present) <$> firstSupported [keepLarger, selfWeighted]
-
--- | Descriptor blend modes for a transparent Direct3D 11 + DirectComposition
--- window, which natively supports keep-larger-alpha drawing and premultiplied
--- presentation.
-d3d11TransparentBlends :: IO (SDL_BlendMode, SDL_BlendMode)
-d3d11TransparentBlends = do
-  keepLarger <-
-    composeCustomBlendMode
-      Blend.SDL_BLENDFACTOR_SRC_ALPHA
-      Blend.SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA
-      Blend.SDL_BLENDOPERATION_ADD
-      Blend.SDL_BLENDFACTOR_ONE
-      Blend.SDL_BLENDFACTOR_ONE
-      Blend.SDL_BLENDOPERATION_MAXIMUM
-  present <-
-    composeCustomBlendMode
-      Blend.SDL_BLENDFACTOR_SRC_ALPHA
-      Blend.SDL_BLENDFACTOR_ZERO
-      Blend.SDL_BLENDOPERATION_ADD
-      Blend.SDL_BLENDFACTOR_ONE
-      Blend.SDL_BLENDFACTOR_ZERO
-      Blend.SDL_BLENDOPERATION_ADD
-  pure (keepLarger, present)
+  if ren == nullPtr
+    then pure (keepLarger, present)
+    else do
+      selfWeighted <- straightColour Blend.SDL_BLENDFACTOR_SRC_ALPHA Blend.SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA Blend.SDL_BLENDOPERATION_ADD
+      maybe (Blend.SDL_BLENDMODE_BLEND, Blend.SDL_BLENDMODE_NONE) (,present) <$> firstSupported [keepLarger, selfWeighted]
 
 -- | Resolve a font request. A search falls back to bundled Inter when no
 -- family matches; an explicit file path is passed through, and loading it can
