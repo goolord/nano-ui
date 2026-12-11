@@ -50,6 +50,7 @@ import NanoUI.Internal.Uniforms
   , uniformSize
   )
 import NanoUI.Shader.Internal.Emit.Glsl (emitGlsl150, emitGlslEs300)
+import NanoUI.Shader.Internal.Emit.Hlsl (emitHlsl)
 import NanoUI.Shader.Internal.Emit.Msl (emitMsl)
 import NanoUI.Shader.Internal.Emit.Spirv (emitSpirv)
 import NanoUI.Shader.Internal.Eval.Cpu (evalShaderIRColor)
@@ -75,8 +76,8 @@ data FusionBody
   = FusionColor !(Int -> FragCtx -> Expr V4 -> FragM (Expr V4))
   | FusionDistort !(Int -> FragCtx -> Expr V2 -> FragM (Expr V2))
 
--- | Compile a 'ShaderIR' into all four GPU backend payloads (GLSL 150,
--- GLSL ES 300, SPIR-V 1.0, MSL). Fields are lazy on 'ShaderProgram' so a
+-- | Compile a 'ShaderIR' into all five GPU backend payloads (GLSL 150,
+-- GLSL ES 300, SPIR-V 1.0, MSL, HLSL). Fields are lazy on 'ShaderProgram' so a
 -- backend only pays for the format it consumes.
 compileIRToProgram :: ShaderIR -> ShaderProgram
 compileIRToProgram ir =
@@ -85,6 +86,7 @@ compileIRToProgram ir =
     , spGlslEs300 = Just (emitGlslEs300 ir)
     , spSpirv = Just (emitSpirv ir)
     , spMsl = Just (emitMsl ir)
+    , spHlsl = Just (emitHlsl ir)
     , spNeedsTex = irNeedsInput ir
     , spUniformLayout = irUniforms ir
     , spUniformBytes = irUniformBytes ir

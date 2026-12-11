@@ -187,12 +187,17 @@ int nano_ui_take_scroll_meta(
 
 /* Properties stored on each subclassed HWND so multiple windows work
  * independently: the previous WndProc, whether DecorationsFrame WM_NCCALCSIZE
- * is active, whether Win32's modal size/move loop is currently running, and
- * whether RegisterTouchpadCapableWindow succeeded on this HWND. */
+ * is active, whether Win32's modal size/move loop is currently running,
+ * whether RegisterTouchpadCapableWindow succeeded on this HWND, and an
+ * optional pre-resize render callback for Direct3D 11 + DirectComposition. */
 static const WCHAR *NANO_UI_OLD_PROC = L"NanoUIOldWndProc";
 static const WCHAR *NANO_UI_NATIVE_FRAME = L"NanoUINativeFrame";
 static const WCHAR *NANO_UI_IN_SIZEMOVE = L"NanoUIInSizeMove";
 static const WCHAR *NANO_UI_TOUCHPAD_CAPABLE = L"NanoUITouchpadCapable";
+static const WCHAR *NANO_UI_NCCALCSIZE_CB = L"NanoUINcCalcSizeCb";
+static const WCHAR *NANO_UI_IN_PRE_RESIZE = L"NanoUIInPreResize";
+
+typedef void (*nano_ui_nccalcsize_cb)(int w, int h);
 
 typedef struct {
     DWORD deviceType;
@@ -358,20 +363,48 @@ static LRESULT CALLBACK nano_ui_frame_proc(HWND hwnd, UINT msg, WPARAM wparam, L
      * A maximized window positions its sizing frame outside the monitor bounds,
      * so in that case the top must also be inset by the frame height to keep
      * the client area on screen. */
-    if (msg == WM_NCCALCSIZE && wparam == TRUE
-        && GetPropW(hwnd, NANO_UI_NATIVE_FRAME)
-        && nano_ui_has_sizing_frame(hwnd)) {
+    if (msg == WM_NCCALCSIZE && wparam == TRUE && lparam) {
         NCCALCSIZE_PARAMS *params = (NCCALCSIZE_PARAMS *)lparam;
-        int across = 0;
-        int down = 0;
-        nano_ui_frame_metrics(hwnd, &across, &down);
-        params->rgrc[0].left += across;
-        params->rgrc[0].right -= across;
-        params->rgrc[0].bottom -= down;
-        if (IsZoomed(hwnd)) {
-            params->rgrc[0].top += down;
+        LRESULT res;
+        if (GetPropW(hwnd, NANO_UI_NATIVE_FRAME) && nano_ui_has_sizing_frame(hwnd)) {
+            int across = 0;
+            int down = 0;
+            nano_ui_frame_metrics(hwnd, &across, &down);
+            params->rgrc[0].left += across;
+            params->rgrc[0].right -= across;
+            params->rgrc[0].bottom -= down;
+            if (IsZoomed(hwnd)) {
+                params->rgrc[0].top += down;
+            }
+            res = 0;
+        } else {
+            res = old ? CallWindowProcW(old, hwnd, msg, wparam, lparam)
+                      : DefWindowProcW(hwnd, msg, wparam, lparam);
         }
-        return 0;
+        /* During Win32's modal resize loop (which runs inside safe SDL event
+         * polling calls), invoke the D3D11+DirectComposition pre-resize render
+         * callback at the exact upcoming client size before returning so DWM
+         * moves the window frame and displays the new swapchain atomically. */
+        if (GetPropW(hwnd, NANO_UI_IN_SIZEMOVE) && !GetPropW(hwnd, NANO_UI_IN_PRE_RESIZE)) {
+            nano_ui_nccalcsize_cb cb = (nano_ui_nccalcsize_cb)GetPropW(hwnd, NANO_UI_NCCALCSIZE_CB);
+            if (cb) {
+                int nw = params->rgrc[0].right - params->rgrc[0].left;
+                int nh = params->rgrc[0].bottom - params->rgrc[0].top;
+                RECT cur;
+                int cw = 0;
+                int ch = 0;
+                if (GetClientRect(hwnd, &cur)) {
+                    cw = cur.right - cur.left;
+                    ch = cur.bottom - cur.top;
+                }
+                if (nw > 0 && nh > 0 && (nw != cw || nh != ch)) {
+                    SetPropW(hwnd, NANO_UI_IN_PRE_RESIZE, (HANDLE)(INT_PTR)1);
+                    cb(nw, nh);
+                    RemovePropW(hwnd, NANO_UI_IN_PRE_RESIZE);
+                }
+            }
+        }
+        return res;
     }
 
     /* Classify WM_MOUSEWHEEL / WM_MOUSEHWHEEL before forwarding to SDL's
@@ -423,6 +456,8 @@ static LRESULT CALLBACK nano_ui_frame_proc(HWND hwnd, UINT msg, WPARAM wparam, L
         RemovePropW(hwnd, NANO_UI_OLD_PROC);
         RemovePropW(hwnd, NANO_UI_NATIVE_FRAME);
         RemovePropW(hwnd, NANO_UI_IN_SIZEMOVE);
+        RemovePropW(hwnd, NANO_UI_NCCALCSIZE_CB);
+        RemovePropW(hwnd, NANO_UI_IN_PRE_RESIZE);
     }
 
     if (old) {
@@ -454,6 +489,22 @@ static int nano_ui_ensure_subclass(HWND hwnd)
 void nano_ui_install_win32_resize_hook(void *window)
 {
     nano_ui_ensure_subclass((HWND)window);
+}
+
+void nano_ui_set_win32_nccalcsize_cb(void *window, nano_ui_nccalcsize_cb cb)
+{
+    HWND hwnd = (HWND)window;
+    if (!hwnd) {
+        return;
+    }
+    if (cb) {
+        if (!nano_ui_ensure_subclass(hwnd)) {
+            return;
+        }
+        SetPropW(hwnd, NANO_UI_NCCALCSIZE_CB, (HANDLE)cb);
+    } else {
+        RemovePropW(hwnd, NANO_UI_NCCALCSIZE_CB);
+    }
 }
 
 int nano_ui_window_in_sizemove(void *window)

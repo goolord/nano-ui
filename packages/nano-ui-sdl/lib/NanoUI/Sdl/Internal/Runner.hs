@@ -2,7 +2,9 @@
 module NanoUI.Sdl.Internal.Runner
   ( sdlDrawFrame
   , sdlDrawFrameSettling
+  , sdlDrawFrameSized
   , drawFrameWith
+  , drawFrameWithSized
   , askSdlDebug
   , sdlDebugSnapshot
   , setSdlUiFont
@@ -24,6 +26,17 @@ import NanoUI.Internal.Context (withFramePaint)
 import NanoUI.Internal.Monad (askContext)
 import NanoUI.Internal.Debug (CoreDebugSnapshot (..), noteDebugFrame, noteDebugSkip, refreshDebugSnapshot)
 import NanoUI.Sdl.Internal.Chrome.Types (ChromeState (..), defaultWindowChrome)
+import NanoUI.Sdl.Internal.D3D11
+  ( d3d11CopyRetainToSwapchain
+  , d3d11CreateTexture
+  , d3d11DestroyTexture
+  , d3d11OutputSize
+  , d3d11Present
+  , d3d11Resize
+  , d3d11SetTarget
+  , d3dBlendAlpha
+  , d3dBlendTransparentDraw
+  )
 import NanoUI.Sdl.Internal.Debug
 import NanoUI.Sdl.Internal.Display (outPair, queryMouseWindowPos, queryWindowLogicalSize, scaleMoved, sendWaylandSizeLimits)
 import NanoUI.Sdl.Internal.Font
@@ -32,12 +45,12 @@ import NanoUI.Sdl.Internal.NanoUIFont (NanoUIFont)
 import NanoUI.Sdl.Internal.Env (dropRetainRef)
 import NanoUI.Sdl.Internal.Error (sdlFail)
 import NanoUI.Sdl.Internal.Frame (windowInSizeMove)
-import NanoUI.Sdl.Internal.Render (glyphPageTexture, presentGpuRetain, renderDrawDataPass)
+import NanoUI.Sdl.Internal.Render (dropRenderBatchTargets, glyphPageTexture, presentGpuRetain, renderDrawDataPass)
 import NanoUI.Sdl.Internal.Target (setRetainTarget)
 import NanoUI.Ttf.Internal.Font (beginTtfFrame, glyphAtlasFull, ttfFrameDropped)
 import NanoUI.Sdl.Internal.Window (PresentProbe (..), Retain (..), SdlEnv (..), captureFrame, notePresent, windowZoom, withSdlEnv)
-import Foreign.Marshal.Utils (with)
-import Foreign.Ptr (Ptr, nullPtr)
+import Foreign.Marshal.Utils (fromBool, with)
+import Foreign.Ptr (Ptr, castPtr, nullPtr)
 import qualified NanoUI.Sdl.Internal.Image as SdlImage
 import SDL3.Sys.Bindgen.Blendmode (sDL_BLENDMODE_NONE)
 import SDL3.Sys.Bindgen.Pixels qualified as Pixels
@@ -71,7 +84,13 @@ sdlDrawFrame ctx ui env inp forceFull = sdlDrawFrameSettling ctx ui env inp forc
 -- never flash an unsettled width).
 sdlDrawFrameSettling :: Context -> NanoUI () -> SdlEnv -> Input -> Bool -> Bool -> IO Bool
 sdlDrawFrameSettling ctx ui env inp forceFull settleDirty =
-  drawFrameWith ctx env inp forceFull settleDirty (\i -> (\(_, drawData, dirty) -> (drawData, dirty)) <$> runFrame ctx i ui)
+  sdlDrawFrameSized ctx ui env inp Nothing forceFull settleDirty
+
+-- | Like 'sdlDrawFrameSettling', with an optional explicit output size in
+-- pixels (used by Windows @WM_NCCALCSIZE@ pre-resize frames).
+sdlDrawFrameSized :: Context -> NanoUI () -> SdlEnv -> Input -> Maybe (Int, Int) -> Bool -> Bool -> IO Bool
+sdlDrawFrameSized ctx ui env inp mOutputSize forceFull settleDirty =
+  drawFrameWithSized ctx env inp mOutputSize forceFull settleDirty (\i -> (\(_, drawData, dirty) -> (drawData, dirty)) <$> runFrame ctx i ui)
 
 -- | Draw and present a frame whose UI pass is the given action, which answers
 -- the draw data and whether the context needs another frame. Both
@@ -81,8 +100,18 @@ sdlDrawFrameSettling ctx ui env inp forceFull settleDirty =
 -- without exhausting the glyph atlas, one settle pass runs before rasterising
 -- so widgets that read the previous frame's layout do not jitter a frame behind.
 drawFrameWith :: Context -> SdlEnv -> Input -> Bool -> Bool -> (Input -> IO (DrawData, Bool)) -> IO Bool
-drawFrameWith ctx env inp forceFull settleDirty evaluateUi = do
-  SdlImage.syncImageAtlas ren (sdlImages env) ctx
+drawFrameWith ctx env inp forceFull settleDirty =
+  drawFrameWithSized ctx env inp Nothing forceFull settleDirty
+
+-- | Like 'drawFrameWith', with an optional explicit output size override in
+-- pixels for pre-resize frames.
+drawFrameWithSized :: Context -> SdlEnv -> Input -> Maybe (Int, Int) -> Bool -> Bool -> (Input -> IO (DrawData, Bool)) -> IO Bool
+drawFrameWithSized ctx env inp mOutputSize forceFull settleDirty evaluateUi = do
+  let syncImages =
+        if isD3d
+          then SdlImage.syncImageAtlasD3d11 d3d (sdlImages env) ctx
+          else SdlImage.syncImageAtlas ren (sdlImages env) ctx
+  syncImages
   -- Glyph-atlas maintenance before any quad is recorded: if the atlas ran
   -- out of space during the previous frame, reset it now (re-warming the
   -- base fonts) so a reset can never wipe the texture underneath
@@ -93,11 +122,17 @@ drawFrameWith ctx env inp forceFull settleDirty evaluateUi = do
   -- a pixel off it at a fractional scale, where each axis rounds apart, and
   -- the copy to the window would stretch it. A NANO_FORCE_SCALE frame is
   -- drawn at a scale the window does not have, and the copy fits it.
-  (outputOk, ow, oh) <- outPair (getRenderOutputSize ren)
+  (outputOk, ow, oh) <- case mOutputSize of
+    Just (ew, eh) -> pure (ew > 0 && eh > 0, fromIntegral ew, fromIntegral eh)
+    Nothing
+      | isD3d -> (\((), w, h) -> (w > 0 && h > 0, w, h)) <$> outPair (d3d11OutputSize d3d)
+      | otherwise -> outPair (getRenderOutputSize ren)
   let Size lw lh = inputWindowSize inp
       fromOutput = outputOk && ow > 0 && oh > 0 && isNothing (sdlForcedScale env)
       pw = if fromOutput then fromIntegral ow else max 1 (round (lw * scale))
       ph = if fromOutput then fromIntegral oh else max 1 (round (lh * scale))
+      dstW = if outputOk && ow > 0 then fromIntegral ow else pw
+      dstH = if outputOk && oh > 0 then fromIntegral oh else ph
       -- A transparent window repaints in full on any change: a clip frame
       -- blends its backdrop over the old pixels, which would show through a
       -- translucent window colour.
@@ -128,7 +163,10 @@ drawFrameWith ctx env inp forceFull settleDirty evaluateUi = do
             when (retainW r /= 0 || retainH r /= 0) $
               writeIORef (sdlRetain env) r {retainW = 0, retainH = 0}
         pure (nullPtr, False)
-      else ensureRetain env pw ph scale
+      else
+        if isD3d
+          then ensureRetainD3d env d3d pw ph scale
+          else ensureRetain env pw ph scale
   let presentFull = forceFull || retainNew || direct || inputWindowRedraw inp
   -- Chrome regions a view handed over lapse with the first frame whose view
   -- does not hand them over again: a title bar no longer drawn must not
@@ -148,7 +186,7 @@ drawFrameWith ctx env inp forceFull settleDirty evaluateUi = do
         if (atlasFull0 && not freshAtlas) || (tMid - t0 >= 0.004)
           then pure (drawData0, True)
           else do
-            SdlImage.syncImageAtlas ren (sdlImages env) ctx
+            syncImages
             _ <- takeDamage ctx
             writeIORef (chromeFromView chrome) False
             withFramePaint ctx (presentFull || transparent) presentFull (evaluateUi (clearEphemeral inp) {inputDeltaTime = 0})
@@ -159,7 +197,7 @@ drawFrameWith ctx env inp forceFull settleDirty evaluateUi = do
   -- shows, a thumbnail on view) moved or grew the atlas this frame's UVs
   -- point into; upload them before drawing. Nothing changed costs a
   -- generation check.
-  SdlImage.syncImageAtlas ren (sdlImages env) ctx
+  syncImages
   t1 <- getMonotonicTime
   -- Sync SDL text input with the focus and caret every frame. A skipped
   -- frame would look like a focus change mid-composition and drop it.
@@ -192,10 +230,75 @@ drawFrameWith ctx env inp forceFull settleDirty evaluateUi = do
         answerScreenshots ctx (captureFrame env tex)
       pure (atlasReset || dirtyAfterUi)
     else do
-      presentDamagedFrame ctx env tex direct scale damage drawData settleDirty t0 t1
+      if isD3d
+        then presentDamagedFrameD3d11 ctx env d3d (castPtr tex) direct pw ph dstW dstH scale damage drawData settleDirty t0 t1
+        else presentDamagedFrame ctx env tex direct scale damage drawData settleDirty t0 t1
       pure dirtyAfterUi
   where
     ren = sdlRenderer env
+    d3d = sdlD3d11 env
+    isD3d = d3d /= nullPtr
+
+-- | Direct3D 11 + DirectComposition frame rasterisation and presentation.
+presentDamagedFrameD3d11 ::
+  Context ->
+  SdlEnv ->
+  Ptr () ->
+  Ptr () ->
+  Bool ->
+  Int ->
+  Int ->
+  Int ->
+  Int ->
+  Float ->
+  Damage ->
+  DrawData ->
+  Bool ->
+  Double ->
+  Double ->
+  IO ()
+presentDamagedFrameD3d11 ctx env d3d d3dTex direct pw ph dstW dstH scale damage drawData inResizePass t0 t1 = do
+  let glyphs = glyphAtlasHandle (sdlFontCache env)
+      transparent = isJust (sdlTransparent env)
+  inDrag <- if inResizePass then pure True else windowInSizeMove (sdlWindow env)
+  let syncInterval = if sdlVsync env && not inDrag then 1 else 0
+      restartFlag = if inDrag then 1 else 0
+  if direct
+    then do
+      okResize <- (/= 0) <$> d3d11Resize d3d (fromIntegral pw) (fromIntegral ph)
+      okTarget <- if okResize then (/= 0) <$> d3d11SetTarget d3d nullPtr d3dBlendAlpha else pure False
+      when okTarget $ do
+        renderDrawDataPass (sdlBatch env) nullPtr scale drawData (sdlImages env) glyphs damage
+        t2 <- getMonotonicTime
+        answerScreenshotsAfter ctx (captureFrame env nullPtr) (void (d3d11Present d3d syncInterval restartFlag))
+        t3 <- getMonotonicTime
+        notePresent env t3
+        noteDebugFrame (sdlDebug env) t0 t1 t2 t3 drawData
+        writeIORef (sdlLastPresented env) True
+    else do
+      let blend = if transparent then d3dBlendTransparentDraw else d3dBlendAlpha
+      okTarget <- (/= 0) <$> d3d11SetTarget d3d d3dTex blend
+      when okTarget $ do
+        renderDrawDataPass (sdlBatch env) nullPtr scale drawData (sdlImages env) glyphs damage
+        t2 <- getMonotonicTime
+        r <- readIORef (sdlRetain env)
+        okCopy <-
+          (/= 0)
+            <$> d3d11CopyRetainToSwapchain
+              d3d
+              d3dTex
+              (fromIntegral (retainW r))
+              (fromIntegral (retainH r))
+              (fromIntegral dstW)
+              (fromIntegral dstH)
+              (fromBool (isJust (sdlForcedScale env)))
+              (fromBool transparent)
+        when okCopy $ void (d3d11Present d3d syncInterval restartFlag)
+        t3 <- getMonotonicTime
+        notePresent env t3
+        noteDebugFrame (sdlDebug env) t0 t1 t2 t3 drawData
+        writeIORef (sdlLastPresented env) True
+        answerScreenshots ctx (captureFrame env (castPtr d3dTex))
 
 -- | Rasterise @drawData@ over @damage@, copy the retained texture (if used),
 -- present the backbuffer, record frame timing, and answer pending screenshots.
@@ -313,19 +416,43 @@ ensureRetain env w h scale = do
       tex' <- createTexture (sdlRenderer env) Pixels.SDL_PIXELFORMAT_RGBA32 Render.SDL_TEXTUREACCESS_TARGET (fromIntegral cw) (fromIntegral ch)
       when (tex' == nullPtr) $ sdlFail "SDL_CreateTexture(retain) failed"
       void $ setTextureBlendMode tex' (maybe (fromIntegral sDL_BLENDMODE_NONE) snd (sdlTransparent env))
-      writeIORef (sdlRetain env) (Retain tex' cw ch w h scale)
+      writeIORef (sdlRetain env) (Retain tex' nullPtr cw ch w h scale)
       unless (tex == nullPtr) $ destroyTexture tex
       pure (tex', True)
   where
     roundUp n = max retainBlock (((n + retainBlock - 1) `div` retainBlock) * retainBlock)
 
+ensureRetainD3d :: SdlEnv -> Ptr () -> Int -> Int -> Float -> IO (Ptr SDL_Texture, Bool)
+ensureRetainD3d env d3d w h scale = do
+  r <- readIORef (sdlRetain env)
+  inDrag <- windowInSizeMove (sdlWindow env)
+  let tex = retainD3d r
+      fits = w <= retainCapW r && h <= retainCapH r
+      roomy = not inDrag && (retainCapW r - w > 2 * retainBlock || retainCapH r - h > 2 * retainBlock)
+      stale = w /= retainW r || h /= retainH r || scaleMoved (retainScale r) scale
+  if tex /= nullPtr && fits && not roomy
+    then do
+      when stale $ writeIORef (sdlRetain env) r {retainW = w, retainH = h, retainScale = scale}
+      pure (castPtr tex, stale)
+    else mask_ $ do
+      let cw = roundUp w
+          ch = roundUp h
+      tex' <- d3d11CreateTexture d3d (fromIntegral cw) (fromIntegral ch) 1
+      when (tex' == nullPtr) $ fail "nano_ui_d3d11_create_texture(retain) failed"
+      writeIORef (sdlRetain env) (Retain nullPtr tex' cw ch w h scale)
+      unless (tex == nullPtr) $ d3d11DestroyTexture tex
+      pure (castPtr tex', True)
+  where
+    roundUp n = max retainBlock (((n + retainBlock - 1) `div` retainBlock) * retainBlock)
+
 -- | After a render device reset, which emptied every texture: drop the
--- retained frame, the image atlas and the glyph pages, so the next frame
--- makes and fills them again. That frame repaints whole
+-- retained frame, the image atlas, pooled Tier 2 targets and the glyph pages,
+-- so the next frame makes and fills them again. That frame repaints whole
 -- ('NanoUI.Sdl.Internal.Input.EvRenderDeviceReset' asks for it).
 resetRenderTextures :: SdlEnv -> IO ()
 resetRenderTextures env = do
   dropRetainRef (sdlRetain env)
+  dropRenderBatchTargets (sdlBatch env)
   SdlImage.destroyImageAtlas (sdlImages env)
   dropGlyphTextures (sdlFontCache env)
 

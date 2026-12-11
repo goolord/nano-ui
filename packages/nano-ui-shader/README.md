@@ -1,6 +1,6 @@
 # nano-ui-shader
 
-Typed fragment shader EDSL and multi-target compiler for [nano-ui](https://github.com/goolord/nano-ui). Write surface fills, color effects, distortion warps, and multi-pass layer effects once in Haskell, fuse compatible passes algebraically, and compile directly to GLSL 150 (OpenGL 3.2), GLSL ES 300 (WebGL2), SPIR-V (Vulkan / SDL3 GPU), MSL (Metal), and a CPU reference evaluator.
+Typed fragment shader EDSL and multi-target compiler for [nano-ui](https://github.com/goolord/nano-ui). Write surface fills, color effects, distortion warps, and multi-pass layer effects once in Haskell, fuse compatible passes algebraically, and compile directly to GLSL 150 (OpenGL 3.2), GLSL ES 300 (WebGL2), SPIR-V (Vulkan / SDL3 GPU), MSL (Metal), HLSL (Direct3D 11), and a CPU reference evaluator.
 
 ```haskell
 {-# LANGUAGE DataKinds, DeriveAnyClass, DeriveGeneric, OverloadedRecordDot #-}

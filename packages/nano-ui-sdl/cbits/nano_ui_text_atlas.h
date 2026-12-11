@@ -4,6 +4,7 @@
 #include <SDL3/SDL.h>
 #include <stdbool.h>
 
+#include "nano_ui_d3d11.h"
 #include "nano_ui_ttf_shared.h"
 
 /* Pages the atlas opens before it is out of space: nano-ui-ttf's, which
@@ -13,10 +14,12 @@
 typedef struct NanoUiTextAtlas NanoUiTextAtlas;
 
 NanoUiTextAtlas *nano_ui_text_atlas_create(SDL_Renderer *renderer);
+NanoUiTextAtlas *nano_ui_text_atlas_create_d3d11(NanoUiD3D11 *d3d);
 void nano_ui_text_atlas_destroy(NanoUiTextAtlas *atlas);
 
 /* The texture of page `page`, or NULL for a page never opened. */
 SDL_Texture *nano_ui_text_atlas_texture(NanoUiTextAtlas *atlas, int page);
+NanoUiD3D11Tex *nano_ui_text_atlas_d3d_texture(NanoUiTextAtlas *atlas, int page);
 
 /* Copy a glyph surface into the atlas, on a new page once the last one is
  * full, and write its u0, v0, u1 and v1: normalised to [0,1] within the page,

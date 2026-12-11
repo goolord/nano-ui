@@ -10,7 +10,7 @@ module NanoUI.Sdl.Internal.Env
   , dropRetainRef
   ) where
 
-import Control.Monad (unless)
+import Control.Monad (unless, when)
 import Data.Int (Int32)
 import Data.IORef (IORef, readIORef, writeIORef)
 import Data.Text (Text)
@@ -19,6 +19,7 @@ import NanoUI.Internal.Context (Context)
 import NanoUI.Internal.Debug (DebugSamplerRef)
 import NanoUI.Sdl.Internal.Chrome.Types (ChromeState)
 import NanoUI.Sdl.Internal.Cursor (SdlCursors)
+import NanoUI.Sdl.Internal.D3D11 (d3d11DestroyTexture)
 import NanoUI.Sdl.Internal.Debug (SdlDebugSnapshot)
 import NanoUI.Sdl.Internal.Font (SdlFontCache)
 import NanoUI.Sdl.Internal.Image (ImageAtlas)
@@ -37,6 +38,9 @@ import SDL3.Sys.Render (destroyTexture)
 data SdlEnv = SdlEnv
   { sdlWindow :: Ptr SDL_Window
   , sdlRenderer :: Ptr SDL_Renderer
+  , sdlD3d11 :: !(Ptr ())
+  -- ^ Native Windows Direct3D 11 + DirectComposition renderer handle, or
+  -- 'nullPtr' when rendering through 'sdlRenderer'.
   , sdlRendererName :: !Text
   , sdlHasGpu :: !Bool
   -- ^ Whether 'sdlRenderer' is backed by SDL 3.4's @"gpu"@ device.
@@ -119,6 +123,8 @@ data PresentProbe
 -- per pixel of movement; only the top-left used area is drawn and presented.
 data Retain = Retain
   { retainTexture :: !(Ptr SDL_Texture)
+  , retainD3d :: !(Ptr ())
+  -- ^ Retained offscreen @NanoUiD3D11Tex@ when 'sdlD3d11' is active; 'nullPtr' otherwise.
   , retainCapW :: !Int
   , retainCapH :: !Int
   -- ^ The texture's allocated size in pixels.
@@ -130,10 +136,15 @@ data Retain = Retain
 
 -- | Empty retained framebuffer state before allocation or after teardown.
 emptyRetain :: Retain
-emptyRetain = Retain nullPtr 0 0 0 0 0
+emptyRetain = Retain nullPtr nullPtr 0 0 0 0 0
 
 -- | Destroy the retained texture in a reference, if any, and reset it.
 dropRetainRef :: IORef Retain -> IO ()
 dropRetainRef ref = do
-  tex <- retainTexture <$> readIORef ref
-  unless (tex == nullPtr) $ writeIORef ref emptyRetain >> destroyTexture tex
+  r <- readIORef ref
+  let tex = retainTexture r
+      d3dTex = retainD3d r
+  when (tex /= nullPtr || d3dTex /= nullPtr) $ do
+    writeIORef ref emptyRetain
+    unless (tex == nullPtr) $ destroyTexture tex
+    unless (d3dTex == nullPtr) $ d3d11DestroyTexture d3dTex

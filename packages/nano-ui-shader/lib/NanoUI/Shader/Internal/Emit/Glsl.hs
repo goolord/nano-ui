@@ -81,6 +81,9 @@ glslDialect target =
     , cdUniform = \i gt -> case gt of
         GBool -> "(u_" <> intB i <> " != 0)"
         _ -> "u_" <> intB i
+    , cdFract = \a -> "fract(" <> a <> ")"
+    , cdMix = \a b c -> "mix(" <> a <> ", " <> b <> ", " <> c <> ")"
+    , cdSplat = \ct a -> glslType ct <> "(" <> a <> ")"
     , cdMod = \a b -> "mod(" <> a <> ", " <> b <> ")"
     , cdAtan2 = \a b -> "atan(" <> a <> ", " <> b <> ")"
     , cdSampleInput = \uv -> "nanoSampleInput(" <> uv <> ")"

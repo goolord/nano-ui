@@ -134,22 +134,24 @@ data GpuState = GpuState
 -- | Create GPU shader cache state for a renderer, recording SDL 3.4's initial
 -- GPU backbuffer size when backed by an SDL 3.4 GPU device.
 newGpuState :: Ptr SDL_Renderer -> IO GpuState
-newGpuState ren = do
-  ver <- getVersion
-  dev <- if ver >= sdlVersion34 then getGPURendererDevice ren else pure nullPtr
-  bb <-
-    if dev /= nullPtr
-      then do
-        rprops <- getRendererProperties ren
-        bw <- if rprops /= 0 then fromIntegral <$> withPropName propGpuBbW (\p -> getNumberProperty rprops p 0) else pure 0
-        bh <- if rprops /= 0 then fromIntegral <$> withPropName propGpuBbH (\p -> getNumberProperty rprops p 0) else pure 0
-        if bw > 0 && bh > 0
-          then pure (bw, bh)
-          else do
-            (ok, ow, oh) <- outPair (getRenderOutputSize ren)
-            pure (if ok then (fromIntegral ow, fromIntegral oh) else (0, 0))
-      else pure (0, 0)
-  GpuState dev <$> newIORef bb <*> newIORef nullPtr <*> newIORef Map.empty
+newGpuState ren
+  | ren == nullPtr = GpuState nullPtr <$> newIORef (0, 0) <*> newIORef nullPtr <*> newIORef Map.empty
+  | otherwise = do
+      ver <- getVersion
+      dev <- if ver >= sdlVersion34 then getGPURendererDevice ren else pure nullPtr
+      bb <-
+        if dev /= nullPtr
+          then do
+            rprops <- getRendererProperties ren
+            bw <- if rprops /= 0 then fromIntegral <$> withPropName propGpuBbW (\p -> getNumberProperty rprops p 0) else pure 0
+            bh <- if rprops /= 0 then fromIntegral <$> withPropName propGpuBbH (\p -> getNumberProperty rprops p 0) else pure 0
+            if bw > 0 && bh > 0
+              then pure (bw, bh)
+              else do
+                (ok, ow, oh) <- outPair (getRenderOutputSize ren)
+                pure (if ok then (fromIntegral ow, fromIntegral oh) else (0, 0))
+          else pure (0, 0)
+      GpuState dev <$> newIORef bb <*> newIORef nullPtr <*> newIORef Map.empty
 
 -- | Release all cached GPU render states, GPU shaders, and the white texture.
 destroyGpuState :: GpuState -> IO ()

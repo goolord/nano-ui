@@ -85,6 +85,7 @@ library
         NanoUI.Sdl.Internal.Chrome.Types
         NanoUI.Sdl.Internal.Frame
         NanoUI.Sdl.Internal.Display
+        NanoUI.Sdl.Internal.D3D11
         NanoUI.Sdl.Internal.Env
         NanoUI.Sdl.Internal.Gpu
         NanoUI.Sdl.Internal.Pacing
@@ -122,6 +123,7 @@ library
     if flag(sdl)
         c-sources:        cbits/nano_ui_frame.c
                           cbits/nano_ui_display.c
+                          cbits/nano_ui_d3d11.c
                           cbits/nano_ui_render.c
                           cbits/nano_ui_text_atlas.c
         include-dirs:     cbits

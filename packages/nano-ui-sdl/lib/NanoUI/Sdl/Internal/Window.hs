@@ -31,6 +31,7 @@ module NanoUI.Sdl.Internal.Window
   , askSdlEnv
   , withSdlEnv
   , syncDisplay
+  , syncDisplaySized
   , windowZoom
   , saveScreenshot
   , captureScreenshot
@@ -55,8 +56,10 @@ import Data.Primitive.SmallArray (SmallArray)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Text.Foreign qualified as TextForeign
+import Foreign.Marshal.Alloc (alloca)
 import Foreign.Marshal.Utils (fromBool, maybePeek)
-import Foreign.Ptr (Ptr, castPtr)
+import Foreign.Ptr (Ptr, castPtr, nullPtr)
+import Foreign.Storable (peek)
 import NanoUI (Appearance, ImageId, Input (..), NanoUI, ShaderCapabilities (..), Size (..), Theme, V2 (..), WindowMode (..), WindowSettings (..), defaultWindowSettings, unlessM)
 import NanoUI.Backend
   ( Backend (..), BackendSession, SBackend (..), askBackendSession, setBackendSession, withBackendSession, cancelTasks
@@ -64,6 +67,13 @@ import NanoUI.Backend
   , inBoundThread, setWakeLoopChecked, withClipboard, withTheme
   )
 import NanoUI.Internal.Context (Context (..), followSystemTheme, setDrawSnapScale)
+import NanoUI.Sdl.Internal.D3D11
+  ( d3d11CreateWindowAndRenderer
+  , d3d11Destroy
+  , d3d11DestroyWindow
+  , d3d11HasShaders
+  , d3d11SetVsync
+  )
 import NanoUI.Sdl.Internal.Display
 import NanoUI.Sdl.Internal.Env (PresentProbe (..), Retain (..), SdlEnv (..), dropRetainRef, emptyRetain)
 import NanoUI.Sdl.Internal.Pacing
@@ -88,7 +98,7 @@ import NanoUI.Sdl.Internal.NanoUIFont (NanoUIFont (..))
 import NanoUI.Internal.Debug (newDebugSampler)
 import NanoUI.Sdl.Internal.Image (destroyImageAtlas, newImageAtlas)
 import NanoUI.Sdl.Internal.Input (newTextInputSync, resetScrollClassifier)
-import NanoUI.Sdl.Internal.Render (destroyRenderBatch, newRenderBatch)
+import NanoUI.Sdl.Internal.Render (destroyRenderBatch, newRenderBatch, newRenderBatchD3d11)
 import NanoUI.Sdl.Internal.WindowOptions
 import SDL3.Sys.Bindgen.Hints
   ( sDL_HINT_ASSERT
@@ -266,7 +276,13 @@ windowZoom env = resolveZoom (sdlWindow env) =<< readIORef (sdlUiScaleRef env)
 -- Call on the display thread before drawing, then use both returned values;
 -- font changes may replace the context's metrics and invalidate cached layout.
 syncDisplay :: Context -> SdlEnv -> Input -> IO (Context, Input)
-syncDisplay ctx env inp = do
+syncDisplay ctx env inp = syncDisplaySized ctx env inp Nothing
+
+-- | Like 'syncDisplay', with an optional explicit client size override in
+-- window coordinates (used by Windows @WM_NCCALCSIZE@ pre-resize frames before
+-- Win32k updates the window's reported size).
+syncDisplaySized :: Context -> SdlEnv -> Input -> Maybe (Int, Int) -> IO (Context, Input)
+syncDisplaySized ctx env inp mSize = do
   density <- maybe (queryWindowPixelDensity (sdlWindow env)) pure (sdlForcedScale env)
   zoom <- windowZoom env
   let scale = density * zoom
@@ -275,7 +291,8 @@ syncDisplay ctx env inp = do
   when scaleChanged $ do
     -- Presents leave the renderer at 1:1 pixels; re-assert it only when the
     -- pixel density moves.
-    unlessM (setRenderScale (sdlRenderer env) 1 1) (sdlFail "SDL_SetRenderScale failed")
+    when (sdlD3d11 env == nullPtr) $
+      unlessM (setRenderScale (sdlRenderer env) 1 1) (sdlFail "SDL_SetRenderScale failed")
     writeIORef (sdlScaleRef env) scale
     setDrawSnapScale ctx scale
   -- Runtime font and base-size switches: the app publishes requests through
@@ -311,7 +328,10 @@ syncDisplay ctx env inp = do
   refreshNativeFrame (sdlWindow env)
   setSystemAppearance ctx =<< querySystemAppearance
   reportWindowState ctx =<< queryWindowState (sdlWindow env) scale
-  queried <- queryWindowLogicalSize (sdlWindow env)
+  queried <-
+    case mSize of
+      Just (sw, sh) -> pure (Size (fromIntegral sw) (fromIntegral sh))
+      Nothing -> queryWindowLogicalSize (sdlWindow env)
   let winSize = case (queried, inputWindowSize inp) of
         (Size 0 0, Size 0 0) -> wsSize defaultWindowSettings
         (Size 0 0, s) -> s
@@ -383,10 +403,11 @@ withSdlBench =
 -- | Which SDL render driver a session asks for.
 data RenderDriver
   = RenderDriverAuto
-  -- ^ nano-ui picks: @"opengl"@ on Windows (avoiding D3D11 flip-model and
-  -- Vulkan WSI resize stalls/stretching while still running GLSL 150 custom
-  -- shaders), and SDL 3.4's @"gpu"@ driver (Metal or Vulkan) elsewhere when
-  -- available, falling back to SDL's own order if creation fails.
+  -- ^ nano-ui picks: native Direct3D 11 + DirectComposition with HLSL shaders
+  -- on Windows (falling back to @"opengl"@ and then SDL's default when D3D11
+  -- or DirectComposition is unavailable), and SDL 3.4's @"gpu"@ driver (Metal
+  -- or Vulkan) elsewhere when available, falling back to SDL's own order if
+  -- creation fails.
   | RenderDriverGpu
   -- ^ Require SDL 3.4's @"gpu"@ renderer with SPIR-V and MSL shaders enabled.
   | RenderDriverSdlDefault
@@ -404,13 +425,14 @@ setSdlHint name value =
 -- | Create a non-GPU renderer under the render driver the options ask for,
 -- unless @SDL_RENDER_DRIVER@ in the environment names one.
 --
--- On Windows, 'RenderDriverAuto' asks for @"opengl"@ rather than D3D11 or
--- SDL 3.4's Vulkan @"gpu"@ driver: Windows' modal size loop hands the app one
--- step at a time, and DXGI/Vulkan swapchain resize stalls and stretches the
--- window during border drags, whereas OpenGL drags smoothly and runs
--- @nano-ui-shader@ GLSL 150 shaders directly. Elsewhere,
--- 'acquireWindowAndRenderer' tries SDL 3.4's @"gpu"@ driver first and falls
--- back here when no GPU device is available.
+-- On Windows, 'acquireWindowAndRenderer' tries the native Direct3D 11 +
+-- DirectComposition backend first under 'RenderDriverAuto'. When that is
+-- unavailable (e.g. dummy video driver or missing DirectComposition) or an
+-- explicit SDL renderer is requested, this helper selects @"opengl"@ first
+-- under 'RenderDriverAuto' (running @nano-ui-shader@ GLSL 150 shaders) before
+-- falling back to SDL's default driver. Elsewhere, 'acquireWindowAndRenderer'
+-- tries SDL 3.4's @"gpu"@ driver first and falls back here when no GPU device
+-- is available.
 --
 -- If GL context creation fails (remote desktop, basic display adapter VM),
 -- the hint is cleared and creation is retried with SDL's default driver. A
@@ -462,7 +484,7 @@ withSdlEnv :: a -> (SdlEnv -> IO a) -> NanoUI a
 withSdlEnv outside k = askSdlEnv >>= maybe (pure outside) (liftIO . k)
 
 acquireWindowAndRenderer ::
-  SdlOptions -> SDL_WindowFlags -> Acquire (Ptr SDL_Window, Ptr SDL_Renderer)
+  SdlOptions -> SDL_WindowFlags -> Acquire (Ptr SDL_Window, Ptr SDL_Renderer, Ptr ())
 acquireWindowAndRenderer opts flags =
   mkAcquire
     ( do
@@ -474,9 +496,26 @@ acquireWindowAndRenderer opts flags =
                   (ok, win, ren) <-
                     outPair (createWindowAndRendererSafe (PtrConst.unsafeFromPtr titlePtr) rw rh flags)
                   unless ok $ sdlFail "SDL_CreateWindowAndRenderer failed"
-                  pure (win, ren)
+                  pure (win, ren, nullPtr)
               tryGpu =
-                createWindowAndGpuRenderer titlePtr rw rh flags
+                fmap (\(win, ren) -> (win, ren, nullPtr)) <$> createWindowAndGpuRenderer titlePtr rw rh flags
+              tryD3d11 =
+                alloca $ \winPtr -> do
+                  d3d <-
+                    d3d11CreateWindowAndRenderer
+                      titlePtr
+                      (fromIntegral rw)
+                      (fromIntegral rh)
+                      flags
+                      (fromBool (wsTransparent settings))
+                      winPtr
+                  if d3d == nullPtr
+                    then pure Nothing
+                    else do
+                      win <- peek winPtr
+                      if win == nullPtr
+                        then d3d11Destroy d3d >> pure Nothing
+                        else pure (Just (win, nullPtr, d3d))
           case envDriver of
             Just "gpu" ->
               tryGpu >>= maybe (sdlFail "SDL 3.4 GPU renderer creation failed") pure
@@ -485,14 +524,17 @@ acquireWindowAndRenderer opts flags =
               RenderDriverGpu ->
                 tryGpu >>= maybe (sdlFail "SDL 3.4 GPU renderer creation failed") pure
               RenderDriverAuto
-                | os == "mingw32" -> createStandard
+                | os == "mingw32" -> tryD3d11 >>= maybe createStandard pure
                 | otherwise -> tryGpu >>= maybe createStandard pure
               _ -> createStandard
     )
-    ( \(win, ren) -> do
-        void $ setRenderScale ren 1 1
-        destroyRendererSafe ren
-        destroyWindowSafe win
+    ( \(win, ren, d3d) ->
+        if d3d /= nullPtr
+          then d3d11Destroy d3d >> d3d11DestroyWindow win
+          else do
+            void $ setRenderScale ren 1 1
+            destroyRendererSafe ren
+            destroyWindowSafe win
     )
   where
     settings = sdlWindowSettings opts
@@ -524,7 +566,8 @@ startSdlWindow opts flags ctx fontSource monoSource first = do
   -- Before the window, so that it is released after the window is gone: the
   -- window holds the hit test this frees.
   sdlChromeState <- mkAcquire (newChromeState (sdlWindowDecorations opts) (framedWindow flags)) clearChromeState
-  (sdlWindow, sdlRenderer) <- acquireWindowAndRenderer opts flags
+  (sdlWindow, sdlRenderer, sdlD3d11) <- acquireWindowAndRenderer opts flags
+  let isD3d11 = sdlD3d11 /= nullPtr
   -- Install the Win32 resize subclass on every window so size changes never
   -- BitBlt stale client pixels or flash GDI backgrounds during border drags.
   liftIO $ installWin32ResizeHook sdlWindow
@@ -539,14 +582,17 @@ startSdlWindow opts flags ctx fontSource monoSource first = do
   let
     scale = density * zoom
   liftIO $ setDrawSnapScale ctx scale
-  sdlHasGpu <- liftIO $ rendererHasGpu sdlRenderer
-  hasShaders <- liftIO $ rendererHasShaders sdlRenderer
+  sdlHasGpu <- liftIO $ if isD3d11 then pure False else rendererHasGpu sdlRenderer
+  hasShaders <- liftIO $ if isD3d11 then (/= 0) <$> d3d11HasShaders sdlD3d11 else rendererHasShaders sdlRenderer
   liftIO $ setShaderCapabilities ctx (ShaderCapabilities hasShaders hasShaders)
   sdlRefreshPeriod <- liftIO $ refreshPeriodOf sdlWindow
   sdlRefreshPeriodRef <- liftIO $ newIORef sdlRefreshPeriod
   sdlPresentProbe <- liftIO $ newIORef (PresentProbe 0 0)
   sdlRendererName <-
-    liftIO $ fromMaybe "unknown" <$> (maybePeek TextForeign.peekCString . PtrConst.unsafeToPtr =<< getRendererName sdlRenderer)
+    liftIO $
+      if isD3d11
+        then pure "d3d11-dcomp"
+        else fromMaybe "unknown" <$> (maybePeek TextForeign.peekCString . PtrConst.unsafeToPtr =<< getRendererName sdlRenderer)
   sdlScaleRef <- liftIO $ newIORef scale
   sdlUiScaleRef <- liftIO $ maybe (newIORef (sdlAppUiScale opts)) (pure . sdlUiScaleRef) first
   sdlPointerSeen <- liftIO $ newIORef False
@@ -557,7 +603,7 @@ startSdlWindow opts flags ctx fontSource monoSource first = do
   sdlMonoFontAppliedRef <- liftIO $ newIORef =<< maybe (pure (sdlAppMonoFont opts)) (readIORef . sdlMonoFontAppliedRef) first
   sdlFontSizeRequestRef <- liftIO $ maybe (newIORef initialBasePt) (pure . sdlFontSizeRequestRef) first
   sdlFontSizeAppliedRef <- liftIO $ newIORef =<< maybe (pure initialBasePt) (readIORef . sdlFontSizeAppliedRef) first
-  glyphAtlas <- mkAcquire (newGlyphAtlas sdlRenderer) destroyGlyphAtlas
+  glyphAtlas <- mkAcquire (if isD3d11 then newGlyphAtlasD3d11 sdlD3d11 else newGlyphAtlas sdlRenderer) destroyGlyphAtlas
   sdlImages <- mkAcquire newImageAtlas destroyImageAtlas
   sdlCursors <- maybe (mkAcquire initCursors destroyCursors) (pure . sdlCursors) first
   sdlDebug <- liftIO newDebugSampler
@@ -576,13 +622,13 @@ startSdlWindow opts flags ctx fontSource monoSource first = do
   sdlTransparent <-
     liftIO $
       if wsTransparent settings
-        then Just <$> transparentBlends sdlRenderer
+        then Just <$> (if isD3d11 then d3d11TransparentBlends else transparentBlends sdlRenderer)
         else pure Nothing
-  liftIO $ unlessM (setRenderScale sdlRenderer 1 1) (sdlFail "SDL_SetRenderScale failed")
+  liftIO $ unless isD3d11 $ unlessM (setRenderScale sdlRenderer 1 1) (sdlFail "SDL_SetRenderScale failed")
   -- Text input runs only while a widget takes text ('syncTextInput'); this
   -- stops it when the session ends.
   mkAcquire
-    (void (setRenderVSyncSafe sdlRenderer (fromBool sdlVsync)))
+    (if isD3d11 then d3d11SetVsync sdlD3d11 (fromBool sdlVsync) else void (setRenderVSyncSafe sdlRenderer (fromBool sdlVsync)))
     (const (void (stopTextInputSafe sdlWindow)))
   sdlLastPresented <- liftIO $ newIORef False
   sdlTextInput <- liftIO newTextInputSync
@@ -591,7 +637,7 @@ startSdlWindow opts flags ctx fontSource monoSource first = do
     toplevel <- waylandToplevel sdlWindow
     if toplevel /= 0 then Just <$> newIORef (0, 0, 0, 0) else pure Nothing
   sdlSizeLimitsSent <- liftIO $ newIORef False
-  sdlBatch <- mkAcquire (newRenderBatch sdlRenderer) destroyRenderBatch
+  sdlBatch <- mkAcquire (if isD3d11 then newRenderBatchD3d11 sdlD3d11 else newRenderBatch sdlRenderer) destroyRenderBatch
   let
     env = SdlEnv {..}
   ctx' <- liftIO $ readIORef sdlCachedCtx
@@ -686,6 +732,29 @@ transparentBlends ren = do
       Blend.SDL_BLENDFACTOR_ZERO
       Blend.SDL_BLENDOPERATION_ADD
   maybe (Blend.SDL_BLENDMODE_BLEND, Blend.SDL_BLENDMODE_NONE) (,present) <$> firstSupported [keepLarger, selfWeighted]
+
+-- | Descriptor blend modes for a transparent Direct3D 11 + DirectComposition
+-- window, which natively supports keep-larger-alpha drawing and premultiplied
+-- presentation.
+d3d11TransparentBlends :: IO (SDL_BlendMode, SDL_BlendMode)
+d3d11TransparentBlends = do
+  keepLarger <-
+    composeCustomBlendMode
+      Blend.SDL_BLENDFACTOR_SRC_ALPHA
+      Blend.SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA
+      Blend.SDL_BLENDOPERATION_ADD
+      Blend.SDL_BLENDFACTOR_ONE
+      Blend.SDL_BLENDFACTOR_ONE
+      Blend.SDL_BLENDOPERATION_MAXIMUM
+  present <-
+    composeCustomBlendMode
+      Blend.SDL_BLENDFACTOR_SRC_ALPHA
+      Blend.SDL_BLENDFACTOR_ZERO
+      Blend.SDL_BLENDOPERATION_ADD
+      Blend.SDL_BLENDFACTOR_ONE
+      Blend.SDL_BLENDFACTOR_ZERO
+      Blend.SDL_BLENDOPERATION_ADD
+  pure (keepLarger, present)
 
 -- | Resolve a font request. A search falls back to bundled Inter when no
 -- family matches; an explicit file path is passed through, and loading it can

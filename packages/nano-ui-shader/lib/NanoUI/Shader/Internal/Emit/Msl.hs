@@ -62,6 +62,9 @@ mslDialect =
         GBool -> "(u.u_" <> intB i <> " != 0)"
         GVec3 -> "float3(u.u_" <> intB i <> ")"
         _ -> "u.u_" <> intB i
+    , cdFract = \a -> "fract(" <> a <> ")"
+    , cdMix = \a b c -> "mix(" <> a <> ", " <> b <> ", " <> c <> ")"
+    , cdSplat = \ct a -> mslType ct <> "(" <> a <> ")"
     , cdMod = \a b -> "(" <> a <> " - " <> b <> " * floor(" <> a <> " / " <> b <> "))"
     , cdAtan2 = \a b -> "atan2(" <> a <> ", " <> b <> ")"
     , cdSampleInput = \uv -> "nanoSampleInput(uInput, uSampler, " <> uv <> ")"

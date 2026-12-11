@@ -14,22 +14,25 @@ import Control.Monad (forM_, unless, void, when)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Maybe (fromMaybe, isNothing)
 import Foreign.Marshal.Utils (fromBool)
+import Foreign.Ptr (nullPtr)
 import GHC.Clock (getMonotonicTime)
 import NanoUI (Size, WindowSettings (..), whenM)
 import NanoUI.Backend (Context, Input (..), clearEphemeral, emptyInput, followSystemThemeIO, newPixelContext, requestWindowClose, setExplainLayout, withTheme)
 import NanoUI.Runner
 import NanoUI.Runner.Windows (closeWindows)
 import NanoUI.Sdl.Internal.Children
+import NanoUI.Sdl.Internal.Frame (installWin32PreResizeCb)
 import NanoUI.Sdl.Internal.Input
 import NanoUI.Sdl.Internal.Display (ResizeWatches (..), newResizeWatches, pushRefreshEvent, rethrowResizeFailure, scaleMoved, watchResizes)
 import NanoUI.Sdl.Internal.Window
-  (SdlEnv (..), SdlOptions (..), presentPaces, registerAppImages, restartPresentProbe, sdlLivePacingMs, sdlPacingMs, syncDisplay, withSdl)
+  (SdlEnv (..), SdlOptions (..), presentPaces, registerAppImages, restartPresentProbe, sdlLivePacingMs, sdlPacingMs, syncDisplay, syncDisplaySized, withSdl)
 import SDL3.Sys.Bindgen.Blendmode (sDL_BLENDMODE_BLEND)
 import SDL3.Sys.Render (setRenderDrawBlendModeSafe, setRenderVSyncSafe)
 
--- | Draws a frame and answers whether another is needed; its flags force a
--- full repaint and request a pre-present settle pass (for live resize).
-type DrawFn = Context -> SdlEnv -> Input -> Bool -> Bool -> IO Bool
+-- | Draws a frame and answers whether another is needed; accepts an optional
+-- pre-resize output pixel size override, a full-repaint flag, and a
+-- pre-present settle flag (for live resize).
+type DrawFn = Context -> SdlEnv -> Input -> Maybe (Int, Int) -> Bool -> Bool -> IO Bool
 
 -- | What the session's loop driver, its opening frames and its resize watch
 -- share: the window and the state each leaves for the others.
@@ -88,7 +91,8 @@ runSdlSession options drawFn = do
     -- Every exit closes the further windows, those the opening frames
     -- opened among them, and while SDL is still running.
     flip finally (closeWindows (swWindows windows)) $ do
-      void $ setRenderDrawBlendModeSafe (sdlRenderer env) (maybe (fromIntegral sDL_BLENDMODE_BLEND) fst (sdlTransparent env))
+      when (sdlD3d11 env == nullPtr) $
+        void $ setRenderDrawBlendModeSafe (sdlRenderer env) (maybe (fromIntegral sDL_BLENDMODE_BLEND) fst (sdlTransparent env))
       s <-
         Session options env windows watches drawFn
           <$> newIORef emptyInput
@@ -105,8 +109,14 @@ runSdlSession options drawFn = do
       quit <- readIORef (sQuitTaken s)
       closeNow <- if quit then requestWindowClose ctx2 else pure False
       unless closeNow $
-        bracket (watchResizes watches (sdlWindow env) (resizeFrame s)) id $ \_ ->
-          runSessionLoop (sessionDriver s) ctx2 inp1
+        bracket (watchResizes watches (sdlWindow env) (resizeFrameAt s Nothing)) id $ \_ ->
+          bracket
+            ( if sdlD3d11 env /= nullPtr
+                then installWin32PreResizeCb watches (sdlWindow env) (\w h -> resizeFrameAt s (Just (w, h)))
+                else pure (pure ())
+            )
+            id
+            $ \_ -> runSessionLoop (sessionDriver s) ctx2 inp1
 
 -- | Draw the opening frames, before the loop starts, and answer the context
 -- and input the loop starts from.
@@ -154,7 +164,7 @@ openingFrames s ctx0 = do
   where
     startupFrame c inp = do
       writeIORef (sWake s) False
-      void (sDraw s c (sEnv s) inp True False)
+      void (sDraw s c (sEnv s) inp Nothing True False)
     settleScaled c inp = do
       (c', inp') <- settle s c inp
       scale <- readIORef (sdlScaleRef (sEnv s))
@@ -212,22 +222,22 @@ pacedWait s = do
 -- swapchain recreation on FIFO vblank).
 pauseVsync :: Session -> Bool -> IO ()
 pauseVsync s paused =
-  when (sdlVsync env) $ whenM ((/= paused) <$> readIORef (sVsyncPaused s)) $ do
+  when (sdlVsync env && sdlD3d11 env == nullPtr) $ whenM ((/= paused) <$> readIORef (sVsyncPaused s)) $ do
     void $ setRenderVSyncSafe (sdlRenderer env) (fromBool (not paused))
     writeIORef (sVsyncPaused s) paused
   where
     env = sEnv s
 
 -- | The resize watch's frame, drawn while Windows' modal size loop holds the
--- event loop, when the window's size or scale moved. 'watchResizes' runs it
--- under the drawing lock. The live context is the session's: 'syncDisplay'
--- answers it.
-resizeFrame :: Session -> IO ()
-resizeFrame s = do
+-- event loop (from either @WM_NCCALCSIZE@ with the upcoming client size or
+-- SDL's resize watch), when the window's size or scale moved. Runs under the
+-- drawing lock. The live context is the session's: 'syncDisplaySized' answers it.
+resizeFrameAt :: Session -> Maybe (Int, Int) -> IO ()
+resizeFrameAt s mSize = do
   liveCtx <- readIORef (sdlCachedCtx env)
   inp <- readIORef (sPrev s)
   scale0 <- readIORef (sdlScaleRef env)
-  (ctx', inpSynced) <- syncDisplay liveCtx env (clearEphemeral inp)
+  (ctx', inpSynced) <- syncDisplaySized liveCtx env (clearEphemeral inp) mSize
   writeIORef (sPrev s) inpSynced
   scale1 <- readIORef (sdlScaleRef env)
   unless (inputWindowSize inpSynced == inputWindowSize inp && scale1 == scale0) $ do
@@ -237,7 +247,7 @@ resizeFrame s = do
     writeIORef (sWatchDrawnAt s) now
     -- At most the 50 ms the loop ticks a frame by.
     let dt = if t > 0 then min 0.05 (realToFrac (now - t)) else inputDeltaTime inpSynced
-    _ <- sDraw s ctx' env inpSynced {inputDeltaTime = dt} True True
+    _ <- sDraw s ctx' env inpSynced {inputDeltaTime = dt} mSize True True
     -- Its present ran outside normal frame pacing: it says nothing of whether
     -- the driver honours vsync during steady animation.
     restartPresentProbe env
@@ -291,8 +301,8 @@ sessionDriver s =
             then do
               now <- getMonotonicTime
               writeIORef (sWatchDrawnAt s) 0
-              sDraw s c env inpSynced {inputDeltaTime = min (inputDeltaTime inpSynced) (realToFrac (now - t))} forceFull False
-            else sDraw s c env inpSynced forceFull False
+              sDraw s c env inpSynced {inputDeltaTime = min (inputDeltaTime inpSynced) (realToFrac (now - t))} Nothing forceFull False
+            else sDraw s c env inpSynced Nothing forceFull False
         -- A frame the lock turned away leaves its wake's event off
         -- the queue: queue it again for the pass after the lock is
         -- free.

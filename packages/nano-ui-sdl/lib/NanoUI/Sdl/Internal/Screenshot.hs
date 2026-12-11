@@ -10,12 +10,15 @@ module NanoUI.Sdl.Internal.Screenshot
 import Control.Exception (bracket)
 import Control.Monad (void)
 import Data.ByteString.Internal qualified as BSI
+import Data.ByteString.Unsafe qualified as BSU
 import Data.IORef (readIORef)
 import qualified GHC.Foreign as GHC
 import Foreign.Marshal.Utils (with)
 import Foreign.Ptr (Ptr, castPtr, nullPtr)
 import Foreign.Storable (peek)
-import NanoUI (RgbaPixels, Screenshot (..), rgbaPixels)
+import NanoUI (RgbaPixels, Screenshot (..), rgbaBytes, rgbaHeight, rgbaPixels, rgbaWidth)
+import NanoUI.Sdl.Internal.D3D11 (d3d11ReadPixels, d3d11SwapchainSize)
+import NanoUI.Sdl.Internal.Display (outPair)
 import NanoUI.Sdl.Internal.Env (Retain (..), SdlEnv (..))
 import NanoUI.Sdl.Internal.Font (sdlPathEncoding)
 import NanoUI.Sdl.Internal.Target (setRetainTarget)
@@ -26,7 +29,7 @@ import SDL3.Sys.Bindgen.Runtime.PtrConst qualified as PtrConst
 import SDL3.Sys.Bindgen.Surface (SDL_Surface)
 import SDL3.Sys.Bindgen.Surface qualified as Surface
 import SDL3.Sys.Render (renderReadPixels, setRenderTarget)
-import SDL3.Sys.Surface (convertPixels, destroySurface, saveBMP)
+import SDL3.Sys.Surface (convertPixels, createSurfaceFrom, destroySurface, saveBMP)
 
 -- | Write the last presented frame to a BMP file, on the display thread. A
 -- retained session reads its retained texture, since SDL leaves the window
@@ -36,9 +39,27 @@ import SDL3.Sys.Surface (convertPixels, destroySurface, saveBMP)
 -- a readable one only between drawing and presenting, so from a view use
 -- 'NanoUI.requestScreenshot', which reads it at that point.
 saveScreenshot :: SdlEnv -> FilePath -> IO Bool
-saveScreenshot env path =
-  withSurface (readFrame env . retainTexture =<< readIORef (sdlRetain env)) False $ \surface ->
-    sdlPathEncoding >>= \enc -> GHC.withCString enc path (saveBMP surface . PtrConst.unsafeFromPtr)
+saveScreenshot env path
+  | sdlD3d11 env /= nullPtr = do
+      mPx <- captureFrameD3d11 env . retainD3d =<< readIORef (sdlRetain env)
+      case mPx of
+        Nothing -> pure False
+        Just px ->
+          BSU.unsafeUseAsCString (rgbaBytes px) $ \p ->
+            withSurface
+              ( createSurfaceFrom
+                  (fromIntegral (rgbaWidth px))
+                  (fromIntegral (rgbaHeight px))
+                  Pixels.SDL_PIXELFORMAT_RGBA32
+                  (castPtr p)
+                  (fromIntegral (rgbaWidth px * 4))
+              )
+              False
+              $ \surface ->
+                sdlPathEncoding >>= \enc -> GHC.withCString enc path (saveBMP surface . PtrConst.unsafeFromPtr)
+  | otherwise =
+      withSurface (readFrame env . retainTexture =<< readIORef (sdlRetain env)) False $ \surface ->
+        sdlPathEncoding >>= \enc -> GHC.withCString enc path (saveBMP surface . PtrConst.unsafeFromPtr)
 
 -- | The last presented frame, as 'NanoUI.requestScreenshot' returns it:
 -- window pixels (the backbuffer's size, about the logical size times the
@@ -52,21 +73,40 @@ saveScreenshot env path =
 captureScreenshot :: SdlEnv -> IO (Maybe Screenshot)
 captureScreenshot env = do
   scale <- readIORef (sdlScaleRef env)
-  fmap (`Screenshot` scale) <$> (captureFrame env . retainTexture =<< readIORef (sdlRetain env))
+  if sdlD3d11 env /= nullPtr
+    then fmap (`Screenshot` scale) <$> (captureFrameD3d11 env . retainD3d =<< readIORef (sdlRetain env))
+    else fmap (`Screenshot` scale) <$> (captureFrame env . retainTexture =<< readIORef (sdlRetain env))
 
 -- | The frame's pixels from the retained texture, or from the window
 -- backbuffer when the target is null (valid only before presenting).
 captureFrame :: SdlEnv -> Ptr SDL_Texture -> IO (Maybe RgbaPixels)
-captureFrame env target = withSurface (readFrame env target) Nothing $ \surface -> do
-  Surface.SDL_Surface _ format sw sh pitch pixels _ _ <- peek surface
-  let w = fromIntegral sw
-      h = fromIntegral sh
-  -- Converted straight into the result, from whatever format was read back;
-  -- a failed conversion leaves too few bytes for 'rgbaPixels'.
-  bytes <- BSI.createUptoN (w * h * 4) $ \dst -> do
-    ok <- convertPixels (fromIntegral w) (fromIntegral h) format (PtrConst.unsafeFromPtr pixels) (fromIntegral pitch) Pixels.SDL_PIXELFORMAT_RGBA32 (castPtr dst) (fromIntegral w * 4)
-    pure (if ok then w * h * 4 else 0)
-  pure (rgbaPixels w h bytes)
+captureFrame env target
+  | sdlD3d11 env /= nullPtr = captureFrameD3d11 env (castPtr target)
+  | otherwise = withSurface (readFrame env target) Nothing $ \surface -> do
+      Surface.SDL_Surface _ format sw sh pitch pixels _ _ <- peek surface
+      let w = fromIntegral sw
+          h = fromIntegral sh
+      -- Converted straight into the result, from whatever format was read back;
+      -- a failed conversion leaves too few bytes for 'rgbaPixels'.
+      bytes <- BSI.createUptoN (w * h * 4) $ \dst -> do
+        ok <- convertPixels (fromIntegral w) (fromIntegral h) format (PtrConst.unsafeFromPtr pixels) (fromIntegral pitch) Pixels.SDL_PIXELFORMAT_RGBA32 (castPtr dst) (fromIntegral w * 4)
+        pure (if ok then w * h * 4 else 0)
+      pure (rgbaPixels w h bytes)
+
+captureFrameD3d11 :: SdlEnv -> Ptr () -> IO (Maybe RgbaPixels)
+captureFrameD3d11 env d3dTex = do
+  let d3d = sdlD3d11 env
+  (w, h) <-
+    if d3dTex == nullPtr
+      then (\((), sw, sh) -> (fromIntegral sw, fromIntegral sh)) <$> outPair (d3d11SwapchainSize d3d)
+      else (\r -> (retainW r, retainH r)) <$> readIORef (sdlRetain env)
+  if w <= 0 || h <= 0
+    then pure Nothing
+    else do
+      bytes <- BSI.createUptoN (w * h * 4) $ \dst -> do
+        ok <- d3d11ReadPixels d3d d3dTex 0 0 (fromIntegral w) (fromIntegral h) dst
+        pure (if ok /= 0 then w * h * 4 else 0)
+      pure (rgbaPixels w h bytes)
 
 -- | Run an action on a new surface, and free it after; @none@ when there is
 -- no surface.

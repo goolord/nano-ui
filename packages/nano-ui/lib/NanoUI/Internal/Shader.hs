@@ -104,6 +104,8 @@ data ShaderProgram = ShaderProgram
   -- ^ SPIR-V 1.0 fragment binary (@nano-ui-sdl@ Vulkan via SDL 3.4 GPU).
   , spMsl :: Maybe Text
   -- ^ Metal Shading Language fragment source (@nano-ui-sdl@ Metal).
+  , spHlsl :: Maybe Text
+  -- ^ HLSL SM 4.0/5.0 fragment source (@nano-ui-sdl@ Windows Direct3D 11).
   , spNeedsTex :: !Bool
   -- ^ Whether the fragment shader samples the input texture (@uInput@).
   , spUniformLayout :: ![UniformField]
@@ -121,6 +123,7 @@ emptyShaderProgram =
     , spGlslEs300 = Nothing
     , spSpirv = Nothing
     , spMsl = Nothing
+    , spHlsl = Nothing
     , spNeedsTex = False
     , spUniformLayout = []
     , spUniformBytes = 0
@@ -137,7 +140,8 @@ hashShaderProgram sp =
       h4 = maybe h3 (mixBytes h3 . TE.encodeUtf8) (spGlslEs300 sp)
       h5 = maybe h4 (mixBytes h4) (spSpirv sp)
       h6 = maybe h5 (mixBytes h5 . TE.encodeUtf8) (spMsl sp)
-   in if h6 == 0 then 1 else h6
+      h7 = maybe h6 (mixBytes h6 . TE.encodeUtf8) (spHlsl sp)
+   in if h7 == 0 then 1 else h7
   where
     mixByte :: Word64 -> Word8 -> Word64
     mixByte !h !b = (h `xor` fromIntegral b) * 0x100000001b3

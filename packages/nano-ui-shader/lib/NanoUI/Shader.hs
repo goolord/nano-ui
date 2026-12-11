@@ -6,7 +6,7 @@
 -- Maintainer  : zacharyachurchill@gmail.com
 --
 -- Public facade for the @nano-ui-shader@ typed fragment shader EDSL,
--- multi-target compiler (GLSL 150, GLSL ES 300, SPIR-V 1.0, MSL, CPU),
+-- multi-target compiler (GLSL 150, GLSL ES 300, SPIR-V 1.0, MSL, HLSL, CPU),
 -- algebraic effect fusion, and standard effect library.
 --
 -- Define shaders at top level so compilation runs once, then draw leaf

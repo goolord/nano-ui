@@ -26,7 +26,7 @@ text editing and windows.
 | `packages/nano-ui-diagrams` | Line/bar/scatter/area charts (`NanoUI.Plot`) and diagrams-lib drawing |
 | `packages/nano-ui-form` | Validated applicative forms on ditto |
 | `packages/nano-ui-markdown` | Markdown rendering, incrementally appendable for streamed chat replies |
-| `packages/nano-ui-shader` | Pure-Haskell typed fragment shader EDSL, multi-target GPU compiler (GLSL, SPIR-V, MSL, CPU), pass fusion, and built-in effects |
+| `packages/nano-ui-shader` | Pure-Haskell typed fragment shader EDSL, multi-target GPU compiler (GLSL, SPIR-V, MSL, HLSL, CPU), pass fusion, and built-in effects |
 | `packages/nano-ui-svg` | `DrawOp`-to-SVG export (headless screenshots of any view) |
 | `packages/nano-ui-demo` | Example apps, single-topic tutorials, and the book's compiled snippets |
 | `book/` | mdBook documentation, deployed by `.github/workflows/deploy-book.yml` |
@@ -123,14 +123,19 @@ These are decisions already made; do not re-propose the alternatives.
   checkbox, radio and tree). To fold one widget into another, add a style flag
   on the existing node type, as tabs, menus and table headers do, and
   benchmark still frames against `main`.
-- **OpenGL is the default SDL render driver on Windows.** `RenderDriverAuto`
-  picks `"opengl"` on Windows (with native GLSL 150 support in
-  `packages/nano-ui-sdl/cbits/nano_ui_render.c` for `nano-ui-shader`). SDL's
-  D3D11 flip-model swap chain stalls Win32's modal resize loop, and SDL 3.4's
-  Vulkan `"gpu"` driver cuts frame rate roughly in half and stretches/shifts
-  during live resize (per-step `vkDeviceWaitIdle` swapchain recreation,
-  Windows Vulkan WSI `DXGI_SCALING_STRETCH`, and SDL 3.4's stale backbuffer).
-  Do not switch Windows `RenderDriverAuto` back to `"gpu"` or `"d3d11"`.
+- **Direct3D 11 + DirectComposition is the default renderer on Windows.**
+  `RenderDriverAuto` on Windows creates a `WS_EX_NOREDIRECTIONBITMAP` Win32
+  window wrapped in SDL3 with a triple-buffered Direct3D 11 +
+  DirectComposition renderer (`packages/nano-ui-sdl/cbits/nano_ui_d3d11.c`,
+  HLSL shaders via `d3dcompiler_47.dll`) and renders inside `WM_NCCALCSIZE`
+  during modal drags with `DXGI_PRESENT_RESTART` so DWM moves the frame and
+  presents the new swapchain atomically without stretching or top-left jumps.
+  When D3D11 or DirectComposition is unavailable, Windows falls back to SDL's
+  `"opengl"` driver (with native GLSL 150 support in
+  `packages/nano-ui-sdl/cbits/nano_ui_render.c`) and then SDL's default. Do
+  not switch Windows `RenderDriverAuto` back to SDL's `"gpu"` or `"d3d11"`
+  renderers: SDL's `CreateSwapChainForHwnd` flip-model swapchain stalls and
+  stretches during modal resize drags.
 - **Views never take a backend handle.** Component setup returns a plain state
   record (`newDemo :: IO DemoState`) and `main` runs `runSdlApp opts (demoUi state)`.
   SDL view-side operations find the session on the `Context`; `askSdlEnv` is

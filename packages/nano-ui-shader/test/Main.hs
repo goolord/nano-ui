@@ -37,6 +37,7 @@ import NanoUI.Internal.Shader
 import NanoUI.Shader
 import NanoUI.Shader.Compose (compileSurfaceIR)
 import NanoUI.Shader.Internal.Emit.Glsl (emitGlsl150, emitGlslEs300)
+import NanoUI.Shader.Internal.Emit.Hlsl (emitHlsl)
 import NanoUI.Shader.Internal.Emit.Msl (emitMsl)
 import NanoUI.Shader.Internal.Emit.Spirv (emitSpirvWords)
 import NanoUI.Shader.Internal.IR (ShaderIR (..))
@@ -144,6 +145,8 @@ checkAllTargets failed label sh = do
       maybe False ("#version 300 es" `T.isPrefixOf`) (spGlslEs300 prog)
     check failed (tag ++ ": MSL main0") $
       maybe False ("fragment float4 main0" `T.isInfixOf`) (spMsl prog)
+    check failed (tag ++ ": HLSL main") $
+      maybe False ("float4 main(PSIn input) : SV_TARGET" `T.isInfixOf`) (spHlsl prog)
     case spSpirv prog of
       Nothing -> check failed (tag ++ ": SPIR-V present") False
       Just spv -> case validateSpirv spv of
@@ -183,10 +186,11 @@ main = do
       irDup = compileSurfaceIR @() (\_ ctx -> let a = ctx.uv + ctx.uv; b = ctx.uv + ctx.uv in pure (vec4_22 a b))
       irSingle = compileSurfaceIR @() (\_ ctx -> let a = ctx.uv + ctx.uv in pure (vec4_22 a a))
   check failed "CSE collapses duplicate expressions" (V.length (irNodes irDup) == V.length (irNodes irSingle))
-  check failed "compileSurfaceIR emits GLSL/MSL/SPIR-V" $
+  check failed "compileSurfaceIR emits GLSL/MSL/HLSL/SPIR-V" $
     T.isInfixOf "NanoShaderBlock" (emitGlsl150 irOnce)
       && T.isInfixOf "NanoShaderBlock" (emitGlslEs300 irOnce)
       && T.isInfixOf "NanoShaderBlock" (emitMsl irOnce)
+      && T.isInfixOf "NanoShaderBlock" (emitHlsl irOnce)
       && length (emitSpirvWords irOnce) > 20
 
   -- 3. Algebraic fusion pass counts & semantics
@@ -290,12 +294,13 @@ main = do
       && nearByte 102 (fromIntegral (colorG tPx))
       && nearByte 204 (fromIntegral (colorB tPx))
 
-  -- 8. GLSL/MSL emitters include premultiplied-alpha un-premultiply helper
-  let (glslBlur, mslBlur) = case shaderPasses boxBlur of
-        (p : _) -> (maybe "" id (spGlsl150 (spProgram p)), maybe "" id (spMsl (spProgram p)))
-        [] -> ("", "")
+  -- 8. GLSL/MSL/HLSL emitters include premultiplied-alpha un-premultiply helper
+  let (glslBlur, mslBlur, hlslBlur) = case shaderPasses boxBlur of
+        (p : _) -> (maybe "" id (spGlsl150 (spProgram p)), maybe "" id (spMsl (spProgram p)), maybe "" id (spHlsl (spProgram p)))
+        [] -> ("", "", "")
   check failed "GLSL un-premultiplies uInput samples" ("nanoSampleInput(" `T.isInfixOf` glslBlur)
   check failed "MSL un-premultiplies uInput samples" ("nanoSampleInput(" `T.isInfixOf` mslBlur)
+  check failed "HLSL un-premultiplies uInput samples" ("nanoSampleInput(" `T.isInfixOf` hlslBlur)
 
   n <- readIORef failed
   when (n > 0) $ do

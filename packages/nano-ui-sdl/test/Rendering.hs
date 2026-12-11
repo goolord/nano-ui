@@ -41,8 +41,8 @@ import NanoUI.Backend
 import NanoUI.Internal.Context (lookupImageUv)
 import NanoUI.Sdl.Internal.Cursor (SdlCursors (..), destroyCursors, initCursors, sdlSystemCursor, showCursorKind)
 import NanoUI.Sdl.Internal.Error (sdlErrorText)
-import NanoUI.Sdl.Internal.Image (ImageAtlas, destroyImageAtlas, newImageAtlas, syncImageAtlas)
-import NanoUI.Sdl.Internal.Render (destroyRenderBatch, flushRenderBatch, newRenderBatch, renderDrawDataPass)
+import NanoUI.Sdl.Internal.Image (ImageAtlas, destroyImageAtlas, newImageAtlas, syncImageAtlas, syncImageAtlasD3d11)
+import NanoUI.Sdl.Internal.Render (destroyRenderBatch, flushRenderBatch, newRenderBatch, newRenderBatchD3d11, renderDrawDataPass)
 import NanoUI.Testing
   ( Context, Damage (..), DrawCmd (..), DrawData (..), Layer (..), UiCursorKind (..), atlasTextureId
   , glyphPageTextureId, newPixelContext, registerImage
@@ -58,13 +58,14 @@ import SDL3.Sys.Mouse (cursorVisibleSafe)
 import SDL3.Sys.Render (renderPresentSafe, renderReadPixels)
 import SDL3.Sys.Video (getSystemTheme)
 import System.Environment (getArgs, lookupEnv, setEnv)
+import System.Info (os)
 import System.IO (BufferMode (LineBuffering), hFlush, hPutStrLn, hSetBuffering, stderr, stdout)
 import System.Mem (performGC)
 import Text.Printf (printf)
 import Text.Read (readMaybe)
 import WindowChecks (windowChecks)
 import "nano-ui-sdl" NanoUI.Backend.Sdl (SdlEnv, syncDisplay, withSdlBench)
-import "nano-ui-sdl" NanoUI.Sdl.Internal.Window (sdlRenderer, sdlRendererName)
+import "nano-ui-sdl" NanoUI.Sdl.Internal.Window (sdlD3d11, sdlRenderer, sdlRendererName)
 
 foreign import ccall unsafe "SDL_ReadSurfacePixel"
   readPixel :: Ptr () -> CInt -> CInt -> Ptr Word8 -> Ptr Word8 -> Ptr Word8 -> Ptr Word8 -> IO CBool
@@ -74,10 +75,20 @@ foreign import capi unsafe "SDL3/SDL.h SDL_CreateSurfaceFrom"
   surfaceFrom :: CInt -> CInt -> CUInt -> Ptr Word8 -> CInt -> IO (Ptr ())
 foreign import capi unsafe "SDL3/SDL.h SDL_FillSurfaceRect" fillSurface :: Ptr () -> Ptr () -> CUInt -> IO CBool
 foreign import ccall unsafe "nano_ui_text_atlas_create" newAtlas :: Ptr SDL_Renderer -> IO (Ptr ())
+foreign import ccall unsafe "nano_ui_text_atlas_create_d3d11" newAtlasD3d11 :: Ptr () -> IO (Ptr ())
 foreign import ccall unsafe "nano_ui_text_atlas_destroy" freeAtlas :: Ptr () -> IO ()
 foreign import ccall unsafe "nano_ui_text_atlas_reset" resetAtlas :: Ptr () -> IO ()
 foreign import ccall unsafe "nano_ui_text_atlas_insert_surface"
   insertAtlas :: Ptr () -> Ptr () -> Ptr CFloat -> IO CBool
+foreign import ccall unsafe "nano_ui_d3d11_read_pixels"
+  readPixelsD3d11 :: Ptr () -> Ptr () -> CInt -> CInt -> CInt -> CInt -> Ptr Word8 -> IO CInt
+foreign import ccall safe "nano_ui_d3d11_present"
+  presentD3d11 :: Ptr () -> CInt -> CInt -> IO CInt
+
+newAtlasFor :: SdlEnv -> IO (Ptr ())
+newAtlasFor env
+  | sdlD3d11 env /= nullPtr = newAtlasD3d11 (sdlD3d11 env)
+  | otherwise = newAtlas (sdlRenderer env)
 
 -- A padded pitch deliberately differs from both the glyph width and atlas pitch.
 withGlyphSurface :: (Ptr () -> IO a) -> IO a
@@ -104,7 +115,7 @@ insertInto atlas surface =
 
 atlasChecks :: SdlEnv -> (Ptr () -> DrawData -> IO ()) -> IO ()
 atlasChecks env draw = withGlyphSurface $ \surface ->
-  bracket (newAtlas (sdlRenderer env)) freeAtlas $ \atlas -> do
+  bracket (newAtlasFor env) freeAtlas $ \atlas -> do
     unless (atlas /= nullPtr) (fail "atlas creation failed")
     let firstGlyph name =
           insertInto atlas surface >>= \r -> unless (r == Just (0, [5, 1, 3, 2])) (fail (name ++ ": " ++ show r))
@@ -159,7 +170,9 @@ imageChecks env ctx images draw = do
   let register tid w h px = registerImage ctx (ImageId tid) w h px >>= (`unless` fail "image registration failed")
       solid tid w h (r, g, b) = register tid w h (BS.concat (replicate (w * h) (BS.pack [r, g, b, 255])))
       sample name tid expected = do
-        syncImageAtlas (sdlRenderer env) images ctx
+        if sdlD3d11 env /= nullPtr
+          then syncImageAtlasD3d11 (sdlD3d11 env) images ctx
+          else syncImageAtlas (sdlRenderer env) images ctx
         (u0, v0, u1, v1) <- lookupImageUv ctx (ImageId tid) >>= maybe (fail "missing image") pure
         let white = [(o, 1) | o <- [8, 12, 16, 20]]
         draw =<< texturedTriangle atlasTextureId (white ++ [(24, (u0 + u1) / 2), (28, (v0 + v1) / 2)])
@@ -233,7 +246,7 @@ pathChecks env ctx draw = do
 
 atlasBench :: SdlEnv -> IO ()
 atlasBench env = withGlyphSurface $ \surface ->
-  bracket (newAtlas (sdlRenderer env)) freeAtlas $ \atlas -> allocaArray 4 $ \uv -> do
+  bracket (newAtlasFor env) freeAtlas $ \atlas -> allocaArray 4 $ \uv -> do
     unless (atlas /= nullPtr) (fail "atlas creation failed")
     benchmark "atlas-reset-1024-glyphs" 5 100 . (resetAtlas atlas >>) . replicateM_ 1024 $
       insertAtlas atlas surface uv >>= \ok -> unless (ok /= 0) (fail "benchmark atlas insertion failed")
@@ -300,14 +313,20 @@ texturedTriangle texture writes = do
   pure dd {drawCommands = U.map (\cmd -> cmd {cmdTextureId = texture}) (drawCommands dd)}
 
 pixel :: SdlEnv -> Int -> Int -> IO (Word8, Word8, Word8)
-pixel env x y = do
-  let readBack = castPtr <$> renderReadPixels (sdlRenderer env) (PtrConst.unsafeFromPtr nullPtr)
-  bracket readBack freeSurface $ \surface -> do
-    unless (surface /= nullPtr) (fail "SDL readback failed")
-    allocaBytes 4 $ \p -> do
-      ok <- readPixel surface (fromIntegral x) (fromIntegral y) p (p `plusPtr` 1) (p `plusPtr` 2) (p `plusPtr` 3)
-      unless (ok /= 0) (fail "SDL pixel read failed")
-      (,,) <$> peekByteOff p 0 <*> peekByteOff p 1 <*> peekByteOff p 2
+pixel env x y
+  | sdlD3d11 env /= nullPtr =
+      allocaBytes 4 $ \p -> do
+        ok <- readPixelsD3d11 (sdlD3d11 env) nullPtr (fromIntegral x) (fromIntegral y) 1 1 p
+        unless (ok /= 0) (fail "D3D11 pixel read failed")
+        (,,) <$> peekByteOff p 0 <*> peekByteOff p 1 <*> peekByteOff p 2
+  | otherwise = do
+      let readBack = castPtr <$> renderReadPixels (sdlRenderer env) (PtrConst.unsafeFromPtr nullPtr)
+      bracket readBack freeSurface $ \surface -> do
+        unless (surface /= nullPtr) (fail "SDL readback failed")
+        allocaBytes 4 $ \p -> do
+          ok <- readPixel surface (fromIntegral x) (fromIntegral y) p (p `plusPtr` 1) (p `plusPtr` 2) (p `plusPtr` 3)
+          unless (ok /= 0) (fail "SDL pixel read failed")
+          (,,) <$> peekByteOff p 0 <*> peekByteOff p 1 <*> peekByteOff p 2
 
 -- | Fail unless pixel (20, 20) has the expected colour.
 expectPixel :: SdlEnv -> String -> (Word8, Word8, Word8) -> IO ()
@@ -521,7 +540,15 @@ main = do
   -- frame's clear black.
   getThemeIO ctx >>= setThemeIO ctx . pageColor colorBlack
   withSdlBench ctx $ \_ env -> bracket newImageAtlas destroyImageAtlas $ \images ->
-    bracket (newRenderBatch (sdlRenderer env)) destroyRenderBatch $ \batch -> do
+    let makeBatch =
+          if sdlD3d11 env /= nullPtr
+            then newRenderBatchD3d11 (sdlD3d11 env)
+            else newRenderBatch (sdlRenderer env)
+        presentBench =
+          if sdlD3d11 env /= nullPtr
+            then void (presentD3d11 (sdlD3d11 env) 0 0)
+            else void (renderPresentSafe (sdlRenderer env))
+     in bracket makeBatch destroyRenderBatch $ \batch -> do
       let drawScaled scale glyphs dd dmg =
             renderDrawDataPass batch (sdlRenderer env) scale dd images glyphs dmg >> flushRenderBatch batch
           drawWithGlyph = drawScaled 1
@@ -550,7 +577,7 @@ main = do
             , ("dense-full", dense, DamageFull)
             ]
             $ \(name, dd, dmg) ->
-              benchmark name 30 iterations (draw dd dmg >> void (renderPresentSafe (sdlRenderer env)))
+              benchmark name 30 iterations (draw dd dmg >> presentBench)
         _ -> do
           -- A six-index group can hold independent triangles, and a command can
           -- end in three indices. Neither may be culled as an offscreen quad.
@@ -577,7 +604,7 @@ main = do
           step "cursor mapping and creation" cursorChecks
           step "native events and the system theme" (queueChecks >> systemThemeChecks env ctx)
   unless (bench || gpuShadersOnly) $ do
-    windowChecks (if native then "native drivers" else "dummy video, software renderer") False
+    windowChecks (if native then "native drivers" else "dummy video, software renderer") (native && os == "mingw32")
     -- With a display, repeat on the GPU renderers, which give a transparent
     -- window custom blend modes: OpenGL blends alpha with the colour's
     -- operation, and OpenGL ES keeps the larger alpha. Missing renderers are

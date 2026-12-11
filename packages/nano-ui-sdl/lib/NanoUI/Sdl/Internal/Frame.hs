@@ -37,6 +37,7 @@ module NanoUI.Sdl.Internal.Frame
   ( WindowDecorations (..)
   , decorationsBorderless
   , installWin32ResizeHook
+  , installWin32PreResizeCb
   , windowInSizeMove
   , applyDecorations
   , refreshNativeFrame
@@ -62,17 +63,26 @@ import SDL3.Sys.Bindgen.Video (SDL_Window, SDL_WindowFlags)
 import SDL3.Sys.Video qualified as SDL
 
 #if defined(mingw32_HOST_OS)
+import Control.Exception (SomeException)
+import Control.Exception qualified as E
 import Data.ByteString qualified as BS
 import Data.Int (Int32)
+import Data.IORef (readIORef, writeIORef)
+import Data.Maybe (isNothing)
 import Foreign.Marshal.Array (withArray)
 import Foreign.Marshal.Utils (fromBool, with)
-import Foreign.Ptr (castPtr, nullPtr)
-import NanoUI.Sdl.Internal.Display (outPair)
+import Foreign.Ptr (FunPtr, castPtr, freeHaskellFunPtr, nullFunPtr, nullPtr)
+import NanoUI (whenM)
+import NanoUI.Runner (tryWithDrawingLock)
+import NanoUI.Sdl.Internal.Display (ResizeWatches (..), outPair)
 import SDL3.Sys.Bindgen.Runtime.PtrConst qualified as PtrConst
 import SDL3.Sys.Bindgen.Video (sDL_PROP_WINDOW_WIN32_HWND_POINTER)
 import SDL3.Sys.Properties (getPointerProperty)
 #elif defined(darwin_HOST_OS)
 import Foreign.Marshal.Utils (fromBool)
+import NanoUI.Sdl.Internal.Display (ResizeWatches)
+#else
+import NanoUI.Sdl.Internal.Display (ResizeWatches)
 #endif
 
 -- | How much of the desktop's own decoration a window keeps.
@@ -235,6 +245,14 @@ applyWindowShadow :: Ptr SDL_Window -> Bool -> IO ()
 -- loop. No-op on other platforms.
 installWin32ResizeHook :: Ptr SDL_Window -> IO ()
 
+-- | Register a pre-resize callback invoked from Win32 @WM_NCCALCSIZE@ during
+-- modal border drags with the exact upcoming client pixel dimensions, before
+-- Win32k moves or resizes the window in DWM. Returns the cleanup action.
+-- Runs under the session's 'ResizeWatches' drawing lock and captures exceptions
+-- for 'NanoUI.Sdl.Internal.Display.rethrowResizeFailure'. No-op on other
+-- platforms.
+installWin32PreResizeCb :: ResizeWatches -> Ptr SDL_Window -> (Int -> Int -> IO ()) -> IO (IO ())
+
 -- | Whether Win32's modal border-drag loop (@WM_ENTERSIZEMOVE@ ..
 -- @WM_EXITSIZEMOVE@) is currently active for the window. Always 'False' on
 -- other platforms.
@@ -248,6 +266,15 @@ nativeFrameOutset :: Ptr SDL_Window -> IO (Int, Int)
 
 #if defined(mingw32_HOST_OS)
 installWin32ResizeHook win = withHwnd win () nanoUiInstallWin32ResizeHook
+
+installWin32PreResizeCb rws win onResize =
+  withHwnd win (pure ()) $ \hwnd -> do
+    fp <- mkNcCalcSizeCb $ \w h ->
+      whenM (isNothing <$> readIORef (rwFailure rws)) $
+        E.handle (\(e :: SomeException) -> writeIORef (rwFailure rws) (Just e)) $
+          void (tryWithDrawingLock (rwDrawing rws) (onResize (fromIntegral w) (fromIntegral h)))
+    nanoUiSetWin32NcCalcSizeCb hwnd fp
+    pure (nanoUiSetWin32NcCalcSizeCb hwnd nullFunPtr >> freeHaskellFunPtr fp)
 
 windowInSizeMove win = withHwnd win False (fmap (/= 0) . nanoUiWindowInSizeMove)
 
@@ -290,6 +317,12 @@ nativeFrameOutset win =
 
 foreign import ccall safe "nano_ui_install_win32_resize_hook"
   nanoUiInstallWin32ResizeHook :: Ptr () -> IO ()
+
+foreign import ccall "wrapper"
+  mkNcCalcSizeCb :: (CInt -> CInt -> IO ()) -> IO (FunPtr (CInt -> CInt -> IO ()))
+
+foreign import ccall safe "nano_ui_set_win32_nccalcsize_cb"
+  nanoUiSetWin32NcCalcSizeCb :: Ptr () -> FunPtr (CInt -> CInt -> IO ()) -> IO ()
 
 foreign import ccall unsafe "nano_ui_window_in_sizemove"
   nanoUiWindowInSizeMove :: Ptr () -> IO CInt
@@ -348,6 +381,7 @@ dwmncrpUseWindowStyle = 0
 dwmncrpEnabled = 2
 #elif defined(darwin_HOST_OS)
 installWin32ResizeHook _ = pure ()
+installWin32PreResizeCb _ _ _ = pure (pure ())
 windowInSizeMove _ = pure False
 applyNativeFrame win on = nanoUiSetMacosFrame win (fromBool on)
 refreshNativeFrame = nanoUiRefreshMacosFrame
@@ -367,6 +401,7 @@ foreign import ccall safe "nano_ui_apply_macos_defaults"
   nanoUiApplyMacosDefaults :: IO ()
 #else
 installWin32ResizeHook _ = pure ()
+installWin32PreResizeCb _ _ _ = pure (pure ())
 windowInSizeMove _ = pure False
 applyNativeFrame _ _ = pure ()
 refreshNativeFrame _ = pure ()

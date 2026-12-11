@@ -1,3 +1,4 @@
+{-# LANGUAGE CPP #-}
 {-# LANGUAGE PackageImports #-}
 
 -- | Window options as SDL reports them, screenshots from retained and
@@ -17,10 +18,20 @@ import Data.Maybe (fromJust, isNothing)
 import Data.Primitive.SmallArray (smallArrayFromList)
 import Data.String (fromString)
 import Foreign.C.String (peekCString)
-import Foreign.C.Types (CBool (..))
+import Foreign.C.Types (CBool (..), CInt (..))
 import Foreign.Marshal.Alloc (alloca)
-import Foreign.Ptr (castPtr)
+import Foreign.Ptr (Ptr, castPtr, nullPtr)
 import Foreign.Storable (Storable, peek, poke)
+#if defined(mingw32_HOST_OS)
+import Data.Bits ((.|.), shiftL)
+import Data.Int (Int64)
+import Data.Word (Word32, Word64)
+import Foreign.Marshal.Alloc (allocaBytes)
+import Foreign.Storable (peekByteOff)
+import SDL3.Sys.Bindgen.Video (sDL_PROP_WINDOW_WIN32_HWND_POINTER)
+import SDL3.Sys.Properties (getPointerProperty)
+import SDL3.Sys.Video (getWindowProperties)
+#endif
 import GHC.Clock (getMonotonicTime)
 import NanoUI
 import NanoUI.Backend (colorToWord32, emptyInput, runNanoUI, withTheme)
@@ -47,7 +58,24 @@ import SDL3.Sys.Video qualified as SDL
 import System.Environment (lookupEnv)
 import System.Timeout (timeout)
 import "nano-ui-sdl" NanoUI.Backend.Sdl
-import "nano-ui-sdl" NanoUI.Sdl.Internal.Window (sdlRenderer, sdlScaleRef, sdlUiScaleRef, sdlWindow, sdlTransparent)
+import "nano-ui-sdl" NanoUI.Sdl.Internal.Window (sdlD3d11, sdlRenderer, sdlScaleRef, sdlUiScaleRef, sdlWindow, sdlTransparent)
+
+foreign import ccall unsafe "nano_ui_d3d11_set_vsync"
+  d3d11SetVsync :: Ptr () -> CInt -> IO ()
+
+#if defined(mingw32_HOST_OS)
+foreign import ccall unsafe "nano_ui_d3d11_swapchain_size"
+  d3d11SwapchainSize :: Ptr () -> Ptr CInt -> Ptr CInt -> IO ()
+
+foreign import ccall safe "SendMessageW"
+  winSendMessageW :: Ptr () -> Word32 -> Word64 -> Int64 -> IO Int64
+
+foreign import ccall safe "SetWindowPos"
+  winSetWindowPos :: Ptr () -> Ptr () -> CInt -> CInt -> CInt -> CInt -> Word32 -> IO CInt
+
+foreign import ccall unsafe "GetWindowRect"
+  winGetWindowRect :: Ptr () -> Ptr CInt -> IO CInt
+#endif
 
 -- | Run all checks. @gpu@ means a real display with a GPU renderer, which
 -- adds checks the dummy driver cannot support: icon, opacity, position, and
@@ -66,6 +94,7 @@ windowChecks drivers gpu = do
   fakeVsyncCheck
   resizeFailureCheck
   resizeChecks
+  d3d11PreResizeCheck
   uiScaleNaNCheck
   macosHintsCheck
   dialogStateChecks
@@ -281,7 +310,10 @@ fakeVsyncCheck = do
   started <- newIORef Nothing
   runSdlApp options {sdlAppVsync = True} $ do
     n <- countPass passes
-    when (n == 1) $ askSdlEnv >>= liftIO . traverse_ (\env -> setRenderVSyncSafe (sdlRenderer env) 0)
+    when (n == 1) $ askSdlEnv >>= liftIO . traverse_ (\env ->
+      if sdlD3d11 env /= nullPtr
+        then d3d11SetVsync (sdlD3d11 env) 0
+        else void (setRenderVSyncSafe (sdlRenderer env) 0))
     now <- liftIO getMonotonicTime
     t0 <- liftIO $ readIORef started >>= maybe (now <$ writeIORef started (Just now)) pure
     keepAnimating =<< label' (fromString (show n))
@@ -333,6 +365,103 @@ resizeChecks =
     requireEq "backdrop left of box after resize" [12, 34, 56, 255] (pixelAt img 10 10)
     setWindowDecorations env DecorationsFrame
     setWindowDecorations env DecorationsFull
+
+-- | On Windows Direct3D 11 + DirectComposition, verify that a modal resize drag
+-- (@WM_ENTERSIZEMOVE@ .. @WM_NCCALCSIZE@ .. @WM_EXITSIZEMOVE@) renders once at
+-- the upcoming client size inside @WM_NCCALCSIZE@ without double-drawing on the
+-- following @SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED@, and that custom title-bar
+-- hit-testing (@WM_NCHITTEST@) works on the @WS_EX_NOREDIRECTIONBITMAP@ HWND.
+d3d11PreResizeCheck :: IO ()
+#if defined(mingw32_HOST_OS)
+d3d11PreResizeCheck = do
+  -- Skip when SDL_RENDER_DRIVER or dummy video is active (non-D3D11 runs).
+  envDrv <- lookupEnv "SDL_RENDER_DRIVER"
+  vidDrv <- lookupEnv "SDL_VIDEO_DRIVER"
+  when (isNothing envDrv && vidDrv /= Just "dummy") $ do
+    passes <- newIORef (0 :: Int)
+    drawsAtNew <- newIORef (0 :: Int)
+    drawsAfterDrag <- newIORef (0 :: Int)
+    htResult <- newIORef (0 :: Int64)
+    swapRes <- newIORef ((0, 0) :: (Int, Int))
+    shots <- newIORef ([] :: [Maybe Screenshot])
+    doneRef <- newIORef False
+    let frameOpts =
+          options
+            { sdlWindowSettings = (sdlWindowSettings options) {wsResizable = True, wsSize = Size 200 100}
+            , sdlWindowDecorations = DecorationsFrame
+            }
+    completed <- timeout 10000000 $
+      runSdlApp frameOpts $ do
+        n <- countPass passes
+        setWindowChromeUi defaultWindowChrome {chromeDrag = [Rect 0 0 400 32]}
+        rowWith (tight . fillW) (flex >> solidBox red)
+        w <- windowWidth
+        done <- liftIO (readIORef doneRef)
+        when (not done && abs (w - 260) < 1) $
+          liftIO $ modifyIORef' drawsAtNew (+ 1)
+        when (not done && abs (w - 320) < 1) $ do
+          prevShots <- liftIO (readIORef shots)
+          when (null prevShots) $ requestScreenshot (\s -> modifyIORef' shots (s :))
+        when (n == 1) $ do
+          live <- askSdlEnv
+          wake <- askWake
+          liftIO $ for_ live $ \env -> when (sdlD3d11 env /= nullPtr) $ void $ forkIO $ do
+            -- Wait for opening frames to settle and the loop to enter WaitEvent.
+            threadDelay 80000
+            props <- getWindowProperties (sdlWindow env)
+            hwnd <- BS.useAsCString sDL_PROP_WINDOW_WIN32_HWND_POINTER $ \p ->
+              getPointerProperty props (PtrConst.unsafeFromPtr p) nullPtr
+            when (hwnd /= nullPtr) $ do
+              -- Query current outer rect to compute exact screen point in caption
+              -- and delta from client (200x100) to (260x130) then (320x160).
+              allocaBytes 16 $ \rectPtr -> do
+                okRect <- winGetWindowRect (castPtr hwnd) (castPtr rectPtr)
+                when (okRect /= 0) $ do
+                  left <- peekByteOff rectPtr 0 :: IO CInt
+                  top <- peekByteOff rectPtr 4 :: IO CInt
+                  right <- peekByteOff rectPtr 8 :: IO CInt
+                  bottom <- peekByteOff rectPtr 12 :: IO CInt
+                  let curOuterW = right - left
+                      curOuterH = bottom - top
+                      -- Caption center (x = left + curOuterW/2, y = top + 16).
+                      hitX = fromIntegral (left + curOuterW `div` 2) :: Word32
+                      hitY = fromIntegral (top + 16) :: Word32
+                      lparam = fromIntegral ((hitY `shiftL` 16) .|. (hitX .&. 0xFFFF)) :: Int64
+                  ht <- winSendMessageW (castPtr hwnd) 0x0084 0 lparam -- WM_NCHITTEST
+                  writeIORef htResult ht
+                  -- Enter modal size/move: step 1 grows to 260x130 (no screenshot),
+                  -- verifying WM_NCCALCSIZE draws once without watchResizes
+                  -- double-drawing; step 2 grows to 320x160 with screenshot readback.
+                  void $ winSendMessageW (castPtr hwnd) 0x0231 0 0 -- WM_ENTERSIZEMOVE
+                  void $ winSetWindowPos (castPtr hwnd) nullPtr 0 0 (curOuterW + 60) (curOuterH + 30) 0x0016 -- SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE
+                  readIORef drawsAtNew >>= writeIORef drawsAfterDrag
+                  void $ winSetWindowPos (castPtr hwnd) nullPtr 0 0 (curOuterW + 120) (curOuterH + 60) 0x0016
+                  void $ winSendMessageW (castPtr hwnd) 0x0232 0 0 -- WM_EXITSIZEMOVE
+              threadDelay 40000
+            writeIORef doneRef True
+            wake
+        when done $ do
+          live <- askSdlEnv
+          liftIO $ for_ live $ \env -> when (sdlD3d11 env /= nullPtr) $
+            alloca $ \pw -> alloca $ \ph -> do
+              d3d11SwapchainSize (sdlD3d11 env) pw ph
+              sw <- fromIntegral <$> peek pw
+              sh <- fromIntegral <$> peek ph
+              writeIORef swapRes (sw, sh)
+          quit
+    require "d3d11PreResizeCheck completes" (completed == Just ())
+    readIORef htResult >>= requireEq "WM_NCHITTEST on DecorationsFrame caption returns HTCAPTION" 2
+    readIORef swapRes >>= requireEq "D3D11 swapchain resized inside WM_NCCALCSIZE" (320, 160)
+    -- At most 2 UI passes (initial + optional settleDirty pass), never a second present.
+    readIORef drawsAfterDrag >>= \c -> require ("WM_NCCALCSIZE renders new size without double-draw: got " ++ show c) (c >= 1 && c <= 2)
+    readIORef shots >>= \case
+      [Just img] -> do
+        requireEq "WM_NCCALCSIZE screenshot dimensions" (320, 160) (rgbaWidth (screenshotPixels img), rgbaHeight (screenshotPixels img))
+        requireEq "right-aligned box drawn at new width inside WM_NCCALCSIZE" [200, 30, 60, 255] (pixelAt img 300 10)
+      other -> fail ("d3d11PreResizeCheck: expected one screenshot, got " ++ show (length other))
+#else
+d3d11PreResizeCheck = pure ()
+#endif
 
 -- | A UI scale that is not a number follows the display, as zero does, and
 -- asking for it again asks for no frame.

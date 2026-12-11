@@ -156,7 +156,7 @@ If tokens arrive on the UI thread, concatenate each frame's batch into a single 
 
 ## Shaders
 
-`nano-ui-shader` provides a pure-Haskell typed fragment shader EDSL, algebraic pass fusion (`composeColor`, `composeDistort`, `distortThenColor`, `chainLayer`), compilers for GLSL 150, GLSL ES 300, SPIR-V, MSL, and a CPU reference evaluator, plus 21 built-in surface fills and subtree effects (`meshGradient4`, `gaussianBlur`, `dropShadow`, `groupOpacity`, and more). See the [Shaders](../advanced/shaders.md) chapter for full examples and backend fallback rules.
+`nano-ui-shader` provides a pure-Haskell typed fragment shader EDSL, algebraic pass fusion (`composeColor`, `composeDistort`, `distortThenColor`, `chainLayer`), compilers for GLSL 150, GLSL ES 300, SPIR-V, MSL, HLSL, and a CPU reference evaluator, plus 21 built-in surface fills and subtree effects (`meshGradient4`, `gaussianBlur`, `dropShadow`, `groupOpacity`, and more). See the [Shaders](../advanced/shaders.md) chapter for full examples and backend fallback rules.
 
 ## SVG export
 

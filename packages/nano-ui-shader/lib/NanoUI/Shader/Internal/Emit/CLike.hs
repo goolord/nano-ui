@@ -1,7 +1,8 @@
 {-# LANGUAGE StrictData #-}
 
 -- | Shared C-like statement, loop, and expression emitter parameterized by a
--- small 'CLikeDialect' for GLSL 150, GLSL ES 300, and Metal Shading Language.
+-- small 'CLikeDialect' for GLSL 150, GLSL ES 300, Metal Shading Language,
+-- and HLSL.
 module NanoUI.Shader.Internal.Emit.CLike
   ( CLikeDialect (..)
   , emitCLikeNodes
@@ -20,11 +21,14 @@ import NanoUI.Internal.Uniforms (GpuType)
 import NanoUI.Shader.Internal.IR
 import Numeric (showFFloat)
 
--- | Dialect differences between GLSL and MSL fragment shaders.
+-- | Dialect differences between GLSL, MSL, and HLSL fragment shaders.
 data CLikeDialect = CLikeDialect
   { cdType :: IRType -> Builder
   , cdSysField :: SysField -> Builder
   , cdUniform :: Int -> GpuType -> Builder
+  , cdFract :: Builder -> Builder
+  , cdMix :: Builder -> Builder -> Builder -> Builder
+  , cdSplat :: IRType -> Builder -> Builder
   , cdMod :: Builder -> Builder -> Builder
   , cdAtan2 :: Builder -> Builder -> Builder
   , cdSampleInput :: Builder -> Builder
@@ -119,6 +123,7 @@ emitExpr d depth ty op =
         OpLitBool b -> if b then "true" else "false"
         OpSys sf -> cdSysField d sf
         OpUniform i gt -> cdUniform d i gt
+        OpConstruct ct [a] -> cdSplat d ct (ref a)
         OpConstruct ct args -> cdType d ct <> "(" <> sepComma (map ref args) <> ")"
         OpSwizzle v idxs -> ref v <> "." <> mconcat (map compChar idxs)
         OpUnary uop a -> case uop of
@@ -127,7 +132,7 @@ emitExpr d depth ty op =
           UAbs -> call1 "abs" a
           UFloor -> call1 "floor" a
           UCeil -> call1 "ceil" a
-          UFract -> call1 "fract" a
+          UFract -> cdFract d (ref a)
           USqrt -> call1 "sqrt" a
           USin -> call1 "sin" a
           UCos -> call1 "cos" a
@@ -160,7 +165,7 @@ emitExpr d depth ty op =
           BDot -> call2 "dot" a b
           BCross -> call2 "cross" a b
         OpTernary top a b c -> case top of
-          TMix -> call3 "mix" a b c
+          TMix -> cdMix d (ref a) (ref b) (ref c)
           TClamp -> call3 "clamp" a b c
           TSmoothstep -> call3 "smoothstep" a b c
           TSelect -> "(" <> ref a <> " ? " <> ref b <> " : " <> ref c <> ")"
@@ -170,7 +175,7 @@ emitExpr d depth ty op =
         OpOuterRef outerD nid -> nodeVar outerD nid
         OpLoopVar lid -> loopIdxVar lid
         OpLoopState lid slot -> loopStateVar lid slot
-        OpLoop _ -> cdType d ty <> "(0)"
+        OpLoop _ -> cdSplat d ty "0"
         OpLoopResult (NodeId lidx) slot -> loopOutVar depth lidx slot
 
 -- | Local variable name for an SSA 'NodeId' at loop nesting @depth@.

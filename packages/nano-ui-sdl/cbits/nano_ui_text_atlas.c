@@ -14,6 +14,7 @@
  * untouched. */
 typedef struct {
     SDL_Texture *tex;
+    NanoUiD3D11Tex *d3d_tex;
     uint8_t *pixels;
     int used_h;
     int dirty_x0;
@@ -25,6 +26,7 @@ typedef struct {
 
 struct NanoUiTextAtlas {
     SDL_Renderer *renderer;
+    NanoUiD3D11 *d3d;
     NanoUiAtlasPage pages[NANO_UI_TEXT_ATLAS_PAGES];
     NanoUiAtlasCursor cur;
 };
@@ -76,9 +78,14 @@ static SDL_Texture *create_texture(NanoUiTextAtlas *atlas)
     return tex;
 }
 
-static bool flush_page(NanoUiAtlasPage *p)
+static bool flush_page(NanoUiTextAtlas *atlas, NanoUiAtlasPage *p)
 {
-    if (!p->dirty || !p->tex || !p->pixels) {
+    if (!p->dirty || !p->pixels) {
+        return true;
+    }
+    if (atlas->d3d) {
+        if (!p->d3d_tex) return true;
+    } else if (!p->tex) {
         return true;
     }
     const int size = NANO_UI_GLYPH_ATLAS_SIZE;
@@ -88,10 +95,16 @@ static bool flush_page(NanoUiAtlasPage *p)
     int x1 = p->dirty_x1 > size ? size : p->dirty_x1;
     int y1 = p->dirty_y1 > size ? size : p->dirty_y1;
     if (x0 < x1 && y0 < y1) {
-        SDL_Rect rect = {x0, y0, x1 - x0, y1 - y0};
         const uint8_t *src = p->pixels + (size_t)y0 * (size_t)pitch + (size_t)x0 * 4;
-        if (!SDL_UpdateTexture(p->tex, &rect, src, pitch)) {
-            return false;
+        if (atlas->d3d) {
+            if (!nano_ui_d3d11_update_texture(atlas->d3d, p->d3d_tex, x0, y0, x1 - x0, y1 - y0, src, pitch)) {
+                return false;
+            }
+        } else {
+            SDL_Rect rect = {x0, y0, x1 - x0, y1 - y0};
+            if (!SDL_UpdateTexture(p->tex, &rect, src, pitch)) {
+                return false;
+            }
         }
     }
     p->dirty = false;
@@ -109,7 +122,15 @@ static bool open_page(void *self, int page)
     const int size = NANO_UI_GLYPH_ATLAS_SIZE;
     const int pitch = size * 4;
     bool fresh_tex = false;
-    if (!p->tex) {
+    if (atlas->d3d) {
+        if (!p->d3d_tex) {
+            p->d3d_tex = nano_ui_d3d11_create_texture(atlas->d3d, size, size, 0);
+            if (!p->d3d_tex) {
+                return false;
+            }
+            fresh_tex = true;
+        }
+    } else if (!p->tex) {
         p->tex = create_texture(atlas);
         if (!p->tex) {
             return false;
@@ -155,6 +176,19 @@ NanoUiTextAtlas *nano_ui_text_atlas_create(SDL_Renderer *renderer)
     return atlas;
 }
 
+NanoUiTextAtlas *nano_ui_text_atlas_create_d3d11(NanoUiD3D11 *d3d)
+{
+    if (!d3d) {
+        return NULL;
+    }
+    NanoUiTextAtlas *atlas = (NanoUiTextAtlas *)calloc(1, sizeof(NanoUiTextAtlas));
+    if (!atlas) {
+        return NULL;
+    }
+    atlas->d3d = d3d;
+    return atlas;
+}
+
 void nano_ui_text_atlas_destroy(NanoUiTextAtlas *atlas)
 {
     if (!atlas) {
@@ -170,14 +204,26 @@ void nano_ui_text_atlas_destroy(NanoUiTextAtlas *atlas)
 
 SDL_Texture *nano_ui_text_atlas_texture(NanoUiTextAtlas *atlas, int page)
 {
-    if (!atlas || page < 0 || page >= NANO_UI_TEXT_ATLAS_PAGES) {
+    if (!atlas || atlas->d3d || page < 0 || page >= NANO_UI_TEXT_ATLAS_PAGES) {
         return NULL;
     }
     NanoUiAtlasPage *p = &atlas->pages[page];
     if (p->tex && p->dirty) {
-        flush_page(p);
+        flush_page(atlas, p);
     }
     return p->tex;
+}
+
+NanoUiD3D11Tex *nano_ui_text_atlas_d3d_texture(NanoUiTextAtlas *atlas, int page)
+{
+    if (!atlas || !atlas->d3d || page < 0 || page >= NANO_UI_TEXT_ATLAS_PAGES) {
+        return NULL;
+    }
+    NanoUiAtlasPage *p = &atlas->pages[page];
+    if (p->d3d_tex && p->dirty) {
+        flush_page(atlas, p);
+    }
+    return p->d3d_tex;
 }
 
 bool nano_ui_text_atlas_insert_surface(
@@ -227,6 +273,10 @@ void nano_ui_text_atlas_drop_textures(NanoUiTextAtlas *atlas)
             SDL_DestroyTexture(p->tex);
             p->tex = NULL;
         }
+        if (p->d3d_tex) {
+            nano_ui_d3d11_destroy_texture(p->d3d_tex);
+            p->d3d_tex = NULL;
+        }
         p->dirty = false;
     }
     atlas->cur.pages = 0;
@@ -239,7 +289,7 @@ void nano_ui_text_atlas_reset(NanoUiTextAtlas *atlas)
     }
     /* Page 0 keeps its texture and clears its previously used rows now; the
      * others clear lazily when glyphs reach them again. */
-    if (atlas->pages[0].tex) {
+    if (atlas->pages[0].tex || atlas->pages[0].d3d_tex) {
         open_page(atlas, 0);
     } else {
         atlas->cur.pages = 0;
